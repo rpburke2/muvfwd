@@ -1,0 +1,16 @@
+﻿
+node_modules/
+dist/
+
+.env
+.env.*
+!.env.example
+
+output/*.json
+
+muvfwd-audit.txt
+muvfwd-next-audit.txt
+inspect-oscar-review.ts
+
+.DS_Store
+Thumbs.db
