@@ -1,0 +1,63 @@
+
+name: Refresh MuvFwd Jobs
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: muvfwd-job-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: Ingest and publish jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript checks
+        run: npm run check
+
+      - name: Build ingestion pipeline
+        run: npm run ingest:build
+
+      - name: Fetch and reconcile job listings
+        run: npm run ingest:start
+
+      - name: Publish validated job feed
+        run: npm run publish:jobs
+
+      - name: Verify production build
+        run: npm run build
+
+      - name: Commit refreshed job data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add public/jobs.json state/job-lifecycle.json
+
+          if git diff --cached --quiet; then
+            echo "No job data changes to commit."
+          else
+            git commit -m "Refresh MuvFwd job listings"
+            git push
+          fi
