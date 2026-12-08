@@ -3,11 +3,16 @@ import {
   mkdir,
   readFile,
   rename,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { Job } from "../types/job.js";
+import type {
+  JobLifecycleRecord,
+  JobLifecycleState,
+} from "../types/jobLifecycle.js";
 
 import { fetchGreenhouseJobs } from "../connectors/greenhouse.js";
 import { fetchLeverJobs } from "../connectors/lever.js";
@@ -15,8 +20,13 @@ import { fetchAshbyJobs } from "../connectors/ashby.js";
 
 import { checkJobQuality } from "../utils/jobQuality.js";
 
+import {
+  createInitialJobLifecycleState,
+  createJobKey,
+  reconcileJobLifecycle,
+} from "../utils/jobLifecycle.js";
+
 interface SourceConfig {
-  // Permanent, unique identity for this employer board.
   id: string;
   name: string;
   source: Job["source"];
@@ -33,15 +43,30 @@ interface SourceResult {
   error?: string;
 }
 
+interface PendingFile {
+  filePath: string;
+  temporaryFile: string;
+  data: unknown;
+}
+
 const OUTPUT_DIRECTORY = resolve("output");
+const STATE_DIRECTORY = resolve("state");
 
 const COMBINED_OUTPUT_FILE = resolve(
   OUTPUT_DIRECTORY,
-  "all-jobs.json"
+  "all-jobs.json",
 );
 
-// Each employer board has its own identity and snapshot.
-// New employers can be added here without sharing history.
+const LIFECYCLE_FILE = resolve(
+  STATE_DIRECTORY,
+  "job-lifecycle.json",
+);
+
+// A sudden reduction of this size requires investigation.
+const MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK = 20;
+const MAX_ALLOWED_FEED_DROP_RATIO = 0.5;
+const MINIMUM_ABSOLUTE_FEED_DROP = 10;
+
 const SOURCES: SourceConfig[] = [
   {
     id: "greenhouse:gitlab",
@@ -81,12 +106,20 @@ const SOURCES: SourceConfig[] = [
 ];
 
 function isRecord(
-  value: unknown
+  value: unknown,
 ): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
     value !== null &&
     !Array.isArray(value)
+  );
+}
+
+function isValidDateString(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim() !== "" &&
+    Number.isFinite(Date.parse(value))
   );
 }
 
@@ -99,14 +132,28 @@ function isMissingFile(error: unknown): boolean {
   );
 }
 
-async function readPreviousJobs(
+async function readJsonFile(
   filePath: string,
-  boardId: string
-): Promise<Job[]> {
-  let raw: string;
+): Promise<unknown> {
+  const raw = await readFile(filePath, "utf-8");
 
   try {
-    raw = await readFile(filePath, "utf-8");
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(
+      `Existing dataset contains invalid JSON: ${filePath}`,
+    );
+  }
+}
+
+async function readPreviousJobs(
+  filePath: string,
+  config: SourceConfig,
+): Promise<Job[]> {
+  let data: unknown;
+
+  try {
+    data = await readJsonFile(filePath);
   } catch (error: unknown) {
     if (isMissingFile(error)) {
       return [];
@@ -115,25 +162,12 @@ async function readPreviousJobs(
     throw error;
   }
 
-  let data: unknown;
-
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new Error(
-      `Existing dataset contains invalid JSON: ${filePath}`
-    );
-  }
-
   if (!Array.isArray(data)) {
     throw new Error(
-      `Existing dataset is not a JSON array: ${filePath}`
+      `Existing dataset is not a JSON array: ${filePath}`,
     );
   }
 
-  // Older snapshots don't have a board ID.
-  // Because each file belongs to one employer, we can safely
-  // assign its known identity while loading it.
   const records = data.map((value) => {
     if (!isRecord(value)) {
       return value;
@@ -144,17 +178,24 @@ async function readPreviousJobs(
     if (
       typeof existingBoardId === "string" &&
       existingBoardId.trim() !== "" &&
-      existingBoardId !== boardId
+      existingBoardId !== config.id
     ) {
       throw new Error(
         `Board identity mismatch in ${filePath}. ` +
-        `Expected ${boardId}, found ${existingBoardId}.`
+        `Expected ${config.id}, found ${existingBoardId}.`,
+      );
+    }
+
+    if (value.source !== config.source) {
+      throw new Error(
+        `Source mismatch in ${filePath}. ` +
+        `Expected ${config.source}, found ${String(value.source)}.`,
       );
     }
 
     return {
       ...value,
-      sourceBoardId: boardId,
+      sourceBoardId: config.id,
     };
   });
 
@@ -167,62 +208,232 @@ async function readPreviousJobs(
     throw new Error(
       `Existing dataset failed validation: ${filePath}. ` +
       `Rejected: ${report.rejected.length}, ` +
-      `duplicates: ${report.duplicates.length}. ` +
-      `Original file was left untouched.`
+      `duplicates: ${report.duplicates.length}.`,
     );
   }
 
   return report.accepted;
 }
 
-async function writeJsonAtomically(
-  filePath: string,
-  data: unknown
-): Promise<void> {
-  const temporaryFile = `${filePath}.tmp`;
+function validateLifecycleRecord(
+  value: unknown,
+  validBoards: Map<string, SourceConfig>,
+): value is JobLifecycleRecord {
+  if (!isRecord(value)) {
+    return false;
+  }
 
-  await writeFile(
-    temporaryFile,
-    JSON.stringify(data, null, 2),
-    "utf-8"
-  );
+  if (
+    typeof value.jobKey !== "string" ||
+    typeof value.source !== "string" ||
+    typeof value.sourceBoardId !== "string" ||
+    typeof value.externalId !== "string" ||
+    !["active", "missing", "retired"].includes(
+      String(value.status),
+    ) ||
+    !isValidDateString(value.firstSeenAt) ||
+    !isValidDateString(value.lastSeenAt) ||
+    typeof value.consecutiveMisses !== "number" ||
+    !Number.isInteger(value.consecutiveMisses) ||
+    value.consecutiveMisses < 0 ||
+    !isRecord(value.lastKnownJob)
+  ) {
+    return false;
+  }
 
-  await rename(temporaryFile, filePath);
+  const board = validBoards.get(value.sourceBoardId);
+
+  if (!board || value.source !== board.source) {
+    return false;
+  }
+
+  if (
+    value.status === "active" &&
+    value.consecutiveMisses !== 0
+  ) {
+    return false;
+  }
+
+  if (
+    value.status !== "active" &&
+    (
+      value.consecutiveMisses < 1 ||
+      !isValidDateString(value.firstMissingAt) ||
+      !isValidDateString(value.lastMissingAt)
+    )
+  ) {
+    return false;
+  }
+
+  if (
+    value.status === "retired" &&
+    !isValidDateString(value.retiredAt)
+  ) {
+    return false;
+  }
+
+  if (
+    value.firstMissingAt !== undefined &&
+    !isValidDateString(value.firstMissingAt)
+  ) {
+    return false;
+  }
+
+  if (
+    value.lastMissingAt !== undefined &&
+    !isValidDateString(value.lastMissingAt)
+  ) {
+    return false;
+  }
+
+  if (
+    value.retiredAt !== undefined &&
+    !isValidDateString(value.retiredAt)
+  ) {
+    return false;
+  }
+
+  const jobReport = checkJobQuality([value.lastKnownJob]);
+
+  if (
+    jobReport.accepted.length !== 1 ||
+    jobReport.rejected.length > 0 ||
+    jobReport.duplicates.length > 0
+  ) {
+    return false;
+  }
+
+  const job = jobReport.accepted[0];
+
+  try {
+    if (
+      job.source !== value.source ||
+      job.sourceBoardId !== value.sourceBoardId ||
+      job.externalId !== value.externalId ||
+      createJobKey(job) !== value.jobKey ||
+      job.firstSeenAt !== value.firstSeenAt
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+
+  return true;
 }
 
-function mergeJobHistory(
-  fetchedJobs: Job[],
-  previousJobs: Job[],
-  verifiedAt: string
-): Job[] {
-  const previousByKey = new Map(
-    previousJobs.map((job) => [
-      `${job.source}:${job.sourceBoardId}:${job.externalId}`,
-      job,
-    ])
+async function readLifecycleState(): Promise<
+  JobLifecycleState | null
+> {
+  let data: unknown;
+
+  try {
+    data = await readJsonFile(LIFECYCLE_FILE);
+  } catch (error: unknown) {
+    if (isMissingFile(error)) {
+      return null;
+    }
+
+    throw error;
+  }
+
+  if (
+    !isRecord(data) ||
+    data.version !== 1 ||
+    !isValidDateString(data.updatedAt) ||
+    !Array.isArray(data.records)
+  ) {
+    throw new Error(
+      "Existing lifecycle state has an invalid structure. " +
+      "No ingestion files will be updated.",
+    );
+  }
+
+  const validBoards = new Map(
+    SOURCES.map((config) => [config.id, config]),
   );
 
-  return fetchedJobs.map((job) => {
-    const key =
-      `${job.source}:${job.sourceBoardId}:${job.externalId}`;
+  const records: JobLifecycleRecord[] = [];
 
-    const previous = previousByKey.get(key);
+  const seenKeys = new Set<string>();
 
-    return {
-      ...job,
+  for (const value of data.records) {
+    if (!validateLifecycleRecord(value, validBoards)) {
+      throw new Error(
+        "Existing lifecycle state contains an invalid record. " +
+        "No ingestion files will be updated.",
+      );
+    }
 
-      // Preserve the original discovery timestamp.
-      firstSeenAt: previous?.firstSeenAt ?? job.firstSeenAt,
+    if (seenKeys.has(value.jobKey)) {
+      throw new Error(
+        `Duplicate lifecycle identity: ${value.jobKey}`,
+      );
+    }
 
-      // Update only after successful retrieval and validation.
-      lastVerifiedAt: verifiedAt,
-    };
-  });
+    seenKeys.add(value.jobKey);
+    records.push(value);
+  }
+
+  return {
+    version: 1,
+    updatedAt: data.updatedAt,
+    records,
+  };
+}
+
+function getBoardJobsFromLifecycle(
+  state: JobLifecycleState,
+  boardId: string,
+  includeMissing: boolean,
+): Job[] {
+  return state.records
+    .filter((record) => {
+      if (record.sourceBoardId !== boardId) {
+        return false;
+      }
+
+      return includeMissing
+        ? record.status !== "retired"
+        : record.status === "active";
+    })
+    .map((record) => record.lastKnownJob);
+}
+
+function validateFeedSize(
+  config: SourceConfig,
+  previousJobs: Job[],
+  fetchedCount: number,
+): void {
+  const previousCount = previousJobs.length;
+  const reduction = previousCount - fetchedCount;
+
+  if (
+    previousCount < MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK
+  ) {
+    return;
+  }
+
+  const reductionRatio = reduction / previousCount;
+
+  if (
+    reduction > 0 &&
+    reduction >= MINIMUM_ABSOLUTE_FEED_DROP &&
+    reductionRatio > MAX_ALLOWED_FEED_DROP_RATIO
+  ) {
+    throw new Error(
+      `Suspicious feed reduction for ${config.name}. ` +
+      `Previous: ${previousCount}, fetched: ${fetchedCount}, ` +
+      `reduction: ${Math.round(reductionRatio * 100)}%. ` +
+      "Manual investigation is required. Previous data will be preserved.",
+    );
+  }
 }
 
 async function processSource(
   config: SourceConfig,
-  previousJobs: Job[]
+  previousFeedJobs: Job[],
+  historicalJobs: Job[],
 ): Promise<SourceResult> {
   console.log(`\nFetching ${config.name} (${config.id})...`);
 
@@ -231,7 +442,26 @@ async function processSource(
 
     console.log(`  Retrieved: ${fetchedJobs.length}`);
 
-    // Attach the employer-board identity before quality checks.
+    for (const job of fetchedJobs) {
+      if (job.source !== config.source) {
+        throw new Error(
+          `Unexpected source for ${job.company} - ${job.title}. ` +
+          `Expected ${config.source}, received ${job.source}.`,
+        );
+      }
+
+      if (
+        job.sourceBoardId &&
+        job.sourceBoardId.trim() !== "" &&
+        job.sourceBoardId !== config.id
+      ) {
+        throw new Error(
+          `Unexpected board identity for ${job.company} - ${job.title}. ` +
+          `Expected ${config.id}, received ${job.sourceBoardId}.`,
+        );
+      }
+    }
+
     const boardJobs = fetchedJobs.map((job) => ({
       ...job,
       sourceBoardId: config.id,
@@ -244,30 +474,51 @@ async function processSource(
     console.log(`  Duplicates: ${qualityReport.duplicates.length}`);
     console.log(`  Warnings: ${qualityReport.warnings.length}`);
 
-    if (qualityReport.rejected.length > 0) {
+    if (
+      qualityReport.rejected.length > 0 ||
+      qualityReport.duplicates.length > 0
+    ) {
       throw new Error(
-        `${qualityReport.rejected.length} jobs failed quality checks.`
+        "Feed failed quality validation. " +
+        `Rejected: ${qualityReport.rejected.length}, ` +
+        `duplicates: ${qualityReport.duplicates.length}.`,
       );
     }
 
-    // An unexpectedly empty feed must not erase a populated snapshot.
+    validateFeedSize(
+      config,
+      previousFeedJobs,
+      qualityReport.accepted.length,
+    );
+
     if (
-      boardJobs.length === 0 &&
-      previousJobs.length > 0
+      qualityReport.accepted.length === 0 &&
+      previousFeedJobs.length > 0
     ) {
       throw new Error(
         "Feed returned zero jobs despite an existing populated dataset. " +
-        "Previous data will be preserved."
+        "Previous data will be preserved.",
       );
     }
 
     const verifiedAt = new Date().toISOString();
 
-    const jobsWithHistory = mergeJobHistory(
-      qualityReport.accepted,
-      previousJobs,
-      verifiedAt
+    const historicalByKey = new Map(
+      historicalJobs.map((job) => [
+        createJobKey(job),
+        job,
+      ]),
     );
+
+    const jobsWithHistory = qualityReport.accepted.map((job) => {
+      const previous = historicalByKey.get(createJobKey(job));
+
+      return {
+        ...job,
+        firstSeenAt: previous?.firstSeenAt ?? job.firstSeenAt,
+        lastVerifiedAt: verifiedAt,
+      };
+    });
 
     const finalReport = checkJobQuality(jobsWithHistory);
 
@@ -276,21 +527,11 @@ async function processSource(
       finalReport.duplicates.length > 0
     ) {
       throw new Error(
-        "Merged jobs failed final quality validation."
+        "Merged jobs failed final quality validation.",
       );
     }
 
-    const outputFile = resolve(
-      OUTPUT_DIRECTORY,
-      config.outputFile
-    );
-
-    await writeJsonAtomically(
-      outputFile,
-      finalReport.accepted
-    );
-
-    console.log(`  Saved: ${finalReport.accepted.length}`);
+    console.log(`  Validated: ${finalReport.accepted.length}`);
     console.log("  Source status: successful");
 
     return {
@@ -309,17 +550,65 @@ async function processSource(
     console.error(`  Reason: ${message}`);
 
     console.log(
-      `  Preserving previous records: ${previousJobs.length}`
+      `  Preserving previous feed records: ${previousFeedJobs.length}`,
     );
 
     return {
       boardId: config.id,
       name: config.name,
       source: config.source,
-      jobs: previousJobs,
+      jobs: previousFeedJobs,
       updated: false,
       error: message,
     };
+  }
+}
+
+async function writeJsonFilesAtomically(
+  files: PendingFile[],
+): Promise<void> {
+  const stagedFiles: PendingFile[] = [];
+
+  try {
+    for (const file of files) {
+      await writeFile(
+        file.temporaryFile,
+        JSON.stringify(file.data, null, 2),
+        "utf-8",
+      );
+
+      stagedFiles.push(file);
+    }
+  } catch (error: unknown) {
+    await Promise.all(
+      stagedFiles.map(async (file) => {
+        try {
+          await unlink(file.temporaryFile);
+        } catch {
+          // Preserve the original staging error.
+        }
+      }),
+    );
+
+    throw error;
+  }
+
+  try {
+    for (const file of stagedFiles) {
+      await rename(file.temporaryFile, file.filePath);
+    }
+  } catch (error: unknown) {
+    await Promise.all(
+      stagedFiles.map(async (file) => {
+        try {
+          await unlink(file.temporaryFile);
+        } catch {
+          // Preserve the original rename error.
+        }
+      }),
+    );
+
+    throw error;
   }
 }
 
@@ -327,43 +616,103 @@ async function main(): Promise<void> {
   console.log("\nMuvFwd multi-source ingestion starting...\n");
 
   await mkdir(OUTPUT_DIRECTORY, { recursive: true });
+  await mkdir(STATE_DIRECTORY, { recursive: true });
 
-  // Load every employer snapshot independently.
-  // A board's history can no longer overwrite another board's history.
-  const previousSnapshots = new Map<string, Job[]>();
+  let lifecycleState = await readLifecycleState();
+
+  if (lifecycleState) {
+    console.log(
+      `Loaded persistent lifecycle history: ${lifecycleState.records.length} records.`,
+    );
+  } else {
+    console.log(
+      "\nNo persistent lifecycle state found. Initializing from existing snapshots...",
+    );
+
+    const previousSnapshots: Job[] = [];
+
+    for (const config of SOURCES) {
+      const filePath = resolve(
+        OUTPUT_DIRECTORY,
+        config.outputFile,
+      );
+
+      const jobs = await readPreviousJobs(filePath, config);
+
+      previousSnapshots.push(...jobs);
+    }
+
+    lifecycleState = createInitialJobLifecycleState(
+      previousSnapshots,
+      new Date().toISOString(),
+    );
+
+    console.log(
+      `Initialized ${lifecycleState.records.length} historical job records.`,
+    );
+  }
+
+  const previousFeedJobsByBoard = new Map<string, Job[]>();
+  const historicalJobsByBoard = new Map<string, Job[]>();
 
   for (const config of SOURCES) {
-    const filePath = resolve(
-      OUTPUT_DIRECTORY,
-      config.outputFile
+    previousFeedJobsByBoard.set(
+      config.id,
+      getBoardJobsFromLifecycle(
+        lifecycleState,
+        config.id,
+        false,
+      ),
     );
 
-    const previousJobs = await readPreviousJobs(
-      filePath,
-      config.id
+    historicalJobsByBoard.set(
+      config.id,
+      getBoardJobsFromLifecycle(
+        lifecycleState,
+        config.id,
+        true,
+      ),
     );
-
-    previousSnapshots.set(config.id, previousJobs);
   }
 
   const results: SourceResult[] = [];
 
   for (const config of SOURCES) {
-    const previousJobs =
-      previousSnapshots.get(config.id) ?? [];
-
     const result = await processSource(
       config,
-      previousJobs
+      previousFeedJobsByBoard.get(config.id) ?? [],
+      historicalJobsByBoard.get(config.id) ?? [],
     );
 
     results.push(result);
   }
 
-  // Successful boards contribute newly verified records.
-  // Failed boards retain their previous snapshots.
-  const allJobs = results.flatMap(
-    (result) => result.jobs
+  const successfulBoards = results
+    .filter((result) => result.updated)
+    .map((result) => ({
+      id: result.boardId,
+      source: result.source,
+    }));
+
+  const successfullyFetchedJobs = results
+    .filter((result) => result.updated)
+    .flatMap((result) => result.jobs);
+
+  const verifiedAt = new Date().toISOString();
+
+  const nextLifecycleState = reconcileJobLifecycle(
+    lifecycleState,
+    successfullyFetchedJobs,
+    successfulBoards,
+    verifiedAt,
+  );
+
+  const retainedRecords = nextLifecycleState.records.filter(
+    (record) => record.status !== "retired",
+  );
+
+  const allJobs = retainedRecords.map(
+    (record) => record.lastKnownJob,
   );
 
   const combinedReport = checkJobQuality(allJobs);
@@ -374,36 +723,119 @@ async function main(): Promise<void> {
   ) {
     throw new Error(
       "Combined dataset failed quality validation. " +
-      "The existing combined dataset was left untouched."
+      "Existing output files were left untouched.",
     );
   }
 
-  await writeJsonAtomically(
-    COMBINED_OUTPUT_FILE,
-    combinedReport.accepted
-  );
+  const pendingFiles: PendingFile[] = [];
+
+  // Individual snapshots contain the last successful feed only.
+  for (const config of SOURCES) {
+    const result = results.find(
+      (item) => item.boardId === config.id,
+    );
+
+    const snapshotJobs = result?.updated
+      ? result.jobs
+      : previousFeedJobsByBoard.get(config.id) ?? [];
+
+    const boardReport = checkJobQuality(snapshotJobs);
+
+    if (
+      boardReport.rejected.length > 0 ||
+      boardReport.duplicates.length > 0
+    ) {
+      throw new Error(
+        `Snapshot validation failed for ${config.name}.`,
+      );
+    }
+
+    const filePath = resolve(
+      OUTPUT_DIRECTORY,
+      config.outputFile,
+    );
+
+    pendingFiles.push({
+      filePath,
+      temporaryFile: `${filePath}.tmp`,
+      data: boardReport.accepted,
+    });
+  }
+
+  pendingFiles.push({
+    filePath: COMBINED_OUTPUT_FILE,
+    temporaryFile: `${COMBINED_OUTPUT_FILE}.tmp`,
+    data: combinedReport.accepted,
+  });
+
+  pendingFiles.push({
+    filePath: LIFECYCLE_FILE,
+    temporaryFile: `${LIFECYCLE_FILE}.tmp`,
+    data: nextLifecycleState,
+  });
+
+  await writeJsonFilesAtomically(pendingFiles);
 
   console.log("\n--- INGESTION SUMMARY ---");
 
   for (const result of results) {
-    console.log(
-      `${result.name} (${result.boardId}): ` +
-      `${result.jobs.length} jobs | ` +
-      `${result.updated ? "Updated" : "Previous data retained"}`
+    const boardRecords = nextLifecycleState.records.filter(
+      (record) => record.sourceBoardId === result.boardId,
     );
+
+    const active = boardRecords.filter(
+      (record) => record.status === "active",
+    ).length;
+
+    const missing = boardRecords.filter(
+      (record) => record.status === "missing",
+    ).length;
+
+    const retired = boardRecords.filter(
+      (record) => record.status === "retired",
+    ).length;
+
+    console.log(`${result.name} (${result.boardId}):`);
+    console.log(
+      `  Feed: ${result.updated ? "successful" : "FAILED"}`,
+    );
+    console.log(
+      `  Lifecycle: ${active} active, ${missing} missing, ${retired} retired`,
+    );
+
+    if (result.error) {
+      console.log(`  Reason: ${result.error}`);
+    }
   }
 
+  const activeCount = nextLifecycleState.records.filter(
+    (record) => record.status === "active",
+  ).length;
+
+  const missingCount = nextLifecycleState.records.filter(
+    (record) => record.status === "missing",
+  ).length;
+
+  const retiredCount = nextLifecycleState.records.filter(
+    (record) => record.status === "retired",
+  ).length;
+
   console.log("-------------------------");
-  console.log(`Total jobs: ${combinedReport.accepted.length}`);
+  console.log(`Internal retained jobs: ${combinedReport.accepted.length}`);
+  console.log(`Active jobs: ${activeCount}`);
+  console.log(`Temporarily missing jobs: ${missingCount}`);
+  console.log(`Retired jobs: ${retiredCount}`);
+  console.log(`Lifecycle records: ${nextLifecycleState.records.length}`);
+  console.log(`Lifecycle state: ${LIFECYCLE_FILE}`);
   console.log(`Combined dataset: ${COMBINED_OUTPUT_FILE}`);
 
   const failedSources = results.filter(
-    (result) => !result.updated
+    (result) => !result.updated,
   );
 
   if (failedSources.length > 0) {
     console.error(
-      `\nIngestion completed with ${failedSources.length} failed board(s).`
+      `\nIngestion completed with ${failedSources.length} failed board(s).`,
     );
 
     process.exitCode = 1;
