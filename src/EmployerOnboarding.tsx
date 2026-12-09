@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LogOut, Moon, Sun, Check, Building2 } from "lucide-react";
+import { LogOut, Moon, Sun, Building2, ShieldCheck, Clock } from "lucide-react";
 import { supabase } from "./lib/supabase";
 
 type Theme = "light" | "dark";
@@ -27,6 +27,36 @@ type CompanyRecord = {
   status: string;
 };
 
+type VerificationStatus =
+  | "draft"
+  | "pending"
+  | "in_review"
+  | "approved"
+  | "rejected";
+
+type VerificationRecord = {
+  id: string;
+  company_id: string;
+  status: VerificationStatus;
+  submitted_by: string | null;
+  submitted_at: string | null;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  review_notes: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+type VerificationHistoryRecord = {
+  id: string;
+  event_type: string;
+  previous_status: string | null;
+  new_status: string;
+  actor_id: string | null;
+  notes: string | null;
+  created_at: string;
+};
+
 const EMPTY_COMPANY: CompanyForm = {
   name: "",
   website: "",
@@ -46,6 +76,27 @@ const COMPANY_SIZE_OPTIONS = [
   "5001-10000",
   "10000+",
 ];
+
+const VERIFICATION_LABELS: Record<VerificationStatus, string> = {
+  draft: "Draft",
+  pending: "Pending review",
+  in_review: "In review",
+  approved: "Approved",
+  rejected: "Changes requested",
+};
+
+const VERIFICATION_DESCRIPTIONS: Record<VerificationStatus, string> = {
+  draft:
+    "Your company profile is saved, but it has not yet been submitted for verification.",
+  pending:
+    "Your submission has been received. The MuvFwd team will review your company information.",
+  in_review:
+    "Your submission is currently being reviewed by the MuvFwd team. No further action is needed right now.",
+  approved:
+    "Your company has passed verification. Employer posting access can be enabled when the posting feature is available.",
+  rejected:
+    "The MuvFwd team has reviewed your submission and requested changes. Review the notes below before resubmitting.",
+};
 
 function getSavedTheme(): Theme {
   try {
@@ -164,6 +215,32 @@ function FormField({
   );
 }
 
+function formatDate(value: string | null) {
+  if (!value) return "Not available";
+
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) return "Not available";
+
+  return new Intl.DateTimeFormat("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  }).format(date);
+}
+
+function getHistoryLabel(eventType: string) {
+  const labels: Record<string, string> = {
+    submitted: "Submitted for verification",
+    resubmitted: "Resubmitted for verification",
+    review_started: "Review started",
+    approved: "Company approved",
+    rejected: "Changes requested",
+  };
+
+  return labels[eventType] ?? "Verification updated";
+}
+
 /* =========================================
    EMPLOYER ACCOUNT REGISTRATION
 ========================================= */
@@ -265,39 +342,39 @@ export function EmployerSignupPage() {
           </span>
           <h2>Create your employer account</h2>
           <p>
-            Create your MuvFwd login credentials to get started. 
-            In the next step, you'll set up your employer profile.
+            Create your MuvFwd login credentials to get started. In the next
+            step, you'll set up your employer profile.
           </p>
         </div>
 
         <form className="auth-form" onSubmit={handleSubmit}>
           <div className="auth-form-row">
-  <label className="auth-field">
-    <span>First name</span>
-    <input
-      type="text"
-      name="firstName"
-      autoComplete="given-name"
-      placeholder="First name"
-      maxLength={80}
-      required
-      disabled={isSubmitting}
-    />
-  </label>
+            <label className="auth-field">
+              <span>First name</span>
+              <input
+                type="text"
+                name="firstName"
+                autoComplete="given-name"
+                placeholder="First name"
+                maxLength={80}
+                required
+                disabled={isSubmitting}
+              />
+            </label>
 
-  <label className="auth-field">
-    <span>Last name</span>
-    <input
-      type="text"
-      name="lastName"
-      autoComplete="family-name"
-      placeholder="Last name"
-      maxLength={80}
-      required
-      disabled={isSubmitting}
-    />
-  </label>
-</div>
+            <label className="auth-field">
+              <span>Last name</span>
+              <input
+                type="text"
+                name="lastName"
+                autoComplete="family-name"
+                placeholder="Last name"
+                maxLength={80}
+                required
+                disabled={isSubmitting}
+              />
+            </label>
+          </div>
 
           <label className="auth-field">
             <span>Email address</span>
@@ -437,7 +514,6 @@ export function EmployerCompanySetupPage() {
 
         setUserEmail(user.email ?? "");
 
-        // If this account already belongs to a company, continue to its workspace.
         const { data: membership, error: membershipError } = await supabase
           .from("company_members")
           .select("company_id")
@@ -527,8 +603,6 @@ export function EmployerCompanySetupPage() {
         return;
       }
 
-      // The database function creates the company, owner membership,
-      // and initial verification record together.
       const { data: companyId, error: createError } = await supabase.rpc(
         "create_employer_company",
         {
@@ -540,8 +614,6 @@ export function EmployerCompanySetupPage() {
         throw createError ?? new Error("Company creation failed.");
       }
 
-      // Only the company profile fields granted to authenticated users
-      // are updated here. Approval and ownership fields remain protected.
       const { error: updateError } = await supabase
         .from("companies")
         .update({
@@ -717,17 +789,26 @@ export function EmployerDashboardPage() {
   const navigate = useNavigate();
 
   const [company, setCompany] = useState<CompanyRecord | null>(null);
+  const [verification, setVerification] =
+    useState<VerificationRecord | null>(null);
+  const [history, setHistory] = useState<VerificationHistoryRecord[]>([]);
   const [role, setRole] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSigningOut, setIsSigningOut] = useState(false);
+  const [isSubmittingVerification, setIsSubmittingVerification] =
+    useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [notice, setNotice] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     let isActive = true;
 
     async function loadWorkspace() {
       try {
+        setErrorMessage("");
+
         const {
           data: { user },
           error: userError,
@@ -773,8 +854,43 @@ export function EmployerDashboardPage() {
           throw companyError;
         }
 
+        const { data: verificationData, error: verificationError } =
+          await supabase
+            .from("employer_verifications")
+            .select(
+              "id, company_id, status, submitted_by, submitted_at, reviewed_by, reviewed_at, review_notes, created_at, updated_at",
+            )
+            .eq("company_id", membership.company_id)
+            .maybeSingle();
+
+        if (verificationError) {
+          throw verificationError;
+        }
+
+        let historyData: VerificationHistoryRecord[] = [];
+
+        if (verificationData) {
+          const { data: historyRows, error: historyError } = await supabase
+            .from("employer_verification_history")
+            .select(
+              "id, event_type, previous_status, new_status, actor_id, notes, created_at",
+            )
+            .eq("verification_id", verificationData.id)
+            .order("created_at", { ascending: false });
+
+          if (historyError) {
+            throw historyError;
+          }
+
+          historyData = (historyRows ?? []) as VerificationHistoryRecord[];
+        }
+
         if (isActive) {
           setCompany(companyData as CompanyRecord);
+          setVerification(
+            (verificationData as VerificationRecord | null) ?? null,
+          );
+          setHistory(historyData);
           setRole(membership.role);
         }
       } catch (error) {
@@ -797,7 +913,39 @@ export function EmployerDashboardPage() {
     return () => {
       isActive = false;
     };
-  }, [navigate]);
+  }, [navigate, refreshKey]);
+
+  async function handleSubmitVerification() {
+    if (!company || !verification) return;
+
+    setIsSubmittingVerification(true);
+    setErrorMessage("");
+    setNotice("");
+
+    try {
+      const { error } = await supabase.rpc("submit_employer_verification", {
+        p_company_id: company.id,
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      setNotice(
+        "Your company verification has been submitted. The MuvFwd team will review your information.",
+      );
+
+      setRefreshKey((current) => current + 1);
+    } catch (error) {
+      console.error("Verification submission failed:", error);
+
+      setErrorMessage(
+        "We couldn't submit your company for verification. Please try again. If the issue continues, contact MuvFwd support.",
+      );
+    } finally {
+      setIsSubmittingVerification(false);
+    }
+  }
 
   async function handleSignOut() {
     setIsSigningOut(true);
@@ -813,6 +961,15 @@ export function EmployerDashboardPage() {
 
     navigate("/login", { replace: true });
   }
+
+  const canSubmitVerification =
+    (role === "owner" || role === "admin") &&
+    (verification?.status === "draft" ||
+      verification?.status === "rejected") &&
+    company?.status !== "suspended" &&
+    company?.status !== "approved";
+
+  const verificationStatus = verification?.status ?? "draft";
 
   return (
     <EmployerLayout
@@ -889,7 +1046,7 @@ export function EmployerDashboardPage() {
               {company.website && (
                 <div>
                   <span>WEBSITE</span>
-                  <a href={company.website} target="_blank" rel="noreferrer">
+                  <a href={company.website} target="_blank" rel="noopener noreferrer">
                     {company.website}
                   </a>
                 </div>
@@ -905,32 +1062,140 @@ export function EmployerDashboardPage() {
 
           <section className="profile-section employer-verification-section">
             <div className="profile-section-heading">
-              <span><Check size={17} /></span>
+              <span><ShieldCheck size={17} /></span>
               <div>
                 <h2>Company verification</h2>
-                <p>Your organization must be approved before it can publish jobs.</p>
-              </div>
-            </div>
-
-            <div className="employer-status-panel">
-              <span className="employer-status-indicator" />
-              <div>
-                <strong>
-                  {company.status === "approved"
-                    ? "Company approved"
-                    : company.status === "suspended"
-                      ? "Company access suspended"
-                      : "Pending verification"}
-                </strong>
                 <p>
-                  {company.status === "approved"
-                    ? "Your company has been approved. Employer posting features can be enabled when available."
-                    : company.status === "suspended"
-                      ? "Your company is currently unable to publish jobs. Contact MuvFwd for assistance."
-                      : "Your company profile has been created. Verification and posting approval are still required before jobs can be published."}
+                  Your organization must be approved before it can publish
+                  jobs.
                 </p>
               </div>
             </div>
+
+            {!verification ? (
+              <div className="employer-status-panel">
+                <span className="employer-status-indicator" />
+                <div>
+                  <strong>Verification record unavailable</strong>
+                  <p>
+                    We couldn't find a verification record for this company.
+                    Please contact MuvFwd support rather than creating another
+                    company account.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="employer-status-panel">
+                  <span className="employer-status-indicator" />
+                  <div>
+                    <strong>
+                      {company.status === "suspended"
+                        ? "Company access suspended"
+                        : VERIFICATION_LABELS[verificationStatus]}
+                    </strong>
+                    <p>
+                      {company.status === "suspended"
+                        ? "Your company is currently unable to publish jobs. Contact MuvFwd for assistance."
+                        : VERIFICATION_DESCRIPTIONS[verificationStatus]}
+                    </p>
+                    {verification.submitted_at && (
+                      <p>
+                        Submitted: {formatDate(verification.submitted_at)}
+                      </p>
+                    )}
+                    {verification.reviewed_at && (
+                      <p>
+                        Last reviewed: {formatDate(verification.reviewed_at)}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {verification.review_notes && (
+                  <div className="employer-company-description">
+                    <strong>Review notes from MuvFwd</strong>
+                    <p>{verification.review_notes}</p>
+                  </div>
+                )}
+
+                {canSubmitVerification && (
+                  <div className="employer-verification-action">
+                    <button
+                      className="auth-submit-button"
+                      type="button"
+                      onClick={handleSubmitVerification}
+                      disabled={isSubmittingVerification}
+                    >
+                      {isSubmittingVerification
+                        ? "SUBMITTING..."
+                        : verification.status === "rejected"
+                          ? "RESUBMIT FOR VERIFICATION"
+                          : "SUBMIT FOR VERIFICATION"}
+                      <span aria-hidden="true">
+                        {isSubmittingVerification ? "…" : "↗"}
+                      </span>
+                    </button>
+                    {role !== "owner" && role !== "admin" ? null : (
+                      <p>
+                        Submitting confirms that your company information is
+                        ready for review.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {role !== "owner" && role !== "admin" &&
+                  (verification.status === "draft" ||
+                    verification.status === "rejected") && (
+                    <p className="employer-company-description">
+                      Only company owners and administrators can submit
+                      verification requests.
+                    </p>
+                  )}
+              </>
+            )}
+
+            {notice && (
+              <p className="auth-form-notice profile-feedback" role="status">
+                {notice}
+              </p>
+            )}
+
+            {errorMessage && (
+              <p className="auth-form-error profile-feedback" role="alert">
+                {errorMessage}
+              </p>
+            )}
+          </section>
+
+          <section className="profile-section">
+            <div className="profile-section-heading">
+              <span><Clock size={17} /></span>
+              <div>
+                <h2>Verification history</h2>
+                <p>A record of changes to your company's verification status.</p>
+              </div>
+            </div>
+
+            {history.length === 0 ? (
+              <p className="employer-company-description">
+                No verification activity has been recorded yet.
+              </p>
+            ) : (
+              <div className="employer-verification-history">
+                {history.map((item) => (
+                  <div className="employer-history-item" key={item.id}>
+                    <div className="employer-history-marker" />
+                    <div>
+                      <strong>{getHistoryLabel(item.event_type)}</strong>
+                      <p>{formatDate(item.created_at)}</p>
+                      {item.notes && <p>{item.notes}</p>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="profile-section">
@@ -943,17 +1208,11 @@ export function EmployerDashboardPage() {
             </div>
 
             <p className="employer-company-description">
-              Team invitations, employer verification submissions, and job
-              posting management are planned next. Creating a company account
-              does not automatically grant permission to publish listings.
+              Team invitations and job posting management are planned next.
+              Verification approval does not automatically publish jobs or
+              grant access to posting tools that have not yet been implemented.
             </p>
           </section>
-
-          {errorMessage && (
-            <p className="auth-form-error profile-feedback" role="alert">
-              {errorMessage}
-            </p>
-          )}
         </div>
       ) : null}
     </EmployerLayout>
