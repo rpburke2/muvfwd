@@ -439,7 +439,7 @@
 }
 
 /* =========================================
-   JOB SEEKER REGISTRATION
+   ACCOUNT REGISTRATION
 ========================================= */
 
 .auth-form-panel {
@@ -505,6 +505,7 @@
 }
 
 .auth-field input,
+.auth-field select,
 .auth-field textarea {
   width: 100%;
   min-height: 46px;
@@ -520,6 +521,10 @@
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
+.auth-field select {
+  cursor: pointer;
+}
+
 .auth-field input::placeholder,
 .auth-field textarea::placeholder {
   color: var(--auth-muted);
@@ -527,6 +532,7 @@
 }
 
 .auth-field input:focus,
+.auth-field select:focus,
 .auth-field textarea:focus {
   border-color: var(--auth-teal);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--auth-teal) 14%, transparent);
@@ -692,7 +698,8 @@
   margin-bottom: 30px;
 }
 
-.profile-workspace-header h1 {
+.profile-workspace-header h1,
+.profile-workspace-header h2 {
   margin: 12px 0 9px;
   color: var(--auth-text);
   font-family: var(--font-display), sans-serif;
@@ -743,6 +750,11 @@
   color: var(--auth-teal);
 }
 
+.profile-signout-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .profile-state-panel {
   display: flex;
   min-height: 180px;
@@ -774,17 +786,15 @@
   }
 }
 
-.profile-form {
-  display: flex;
-  flex-direction: column;
-  gap: 17px;
-}
-
 .profile-section {
   padding: 27px;
   border: 1px solid var(--auth-border);
   border-radius: 5px;
   background: var(--auth-surface);
+}
+
+.profile-section + .profile-section {
+  margin-top: 17px;
 }
 
 .profile-section-heading {
@@ -821,6 +831,16 @@
   color: var(--auth-muted);
   font-size: 11px;
   line-height: 1.7;
+}
+
+/* =========================================
+   JOB SEEKER PROFILE FORM
+========================================= */
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  gap: 17px;
 }
 
 .profile-form-grid {
@@ -948,6 +968,115 @@
 }
 
 /* =========================================
+   EMPLOYER COMPANY PROFILE
+========================================= */
+
+.employer-company-panel {
+  width: min(100%, 680px);
+}
+
+.employer-company-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.employer-company-summary > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+  padding: 15px;
+  border: 1px solid var(--auth-border);
+  border-radius: 3px;
+  background: var(--auth-bg);
+}
+
+.employer-company-summary span {
+  color: var(--auth-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1px;
+}
+
+.employer-company-summary strong {
+  overflow-wrap: anywhere;
+  color: var(--auth-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.employer-company-summary a {
+  overflow-wrap: anywhere;
+  color: var(--auth-teal);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.6;
+  text-decoration: none;
+}
+
+.employer-company-summary a:hover {
+  text-decoration: underline;
+}
+
+.employer-company-description {
+  margin: 20px 0 0;
+  color: var(--auth-muted);
+  font-size: 12px;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+
+.employer-verification-section .profile-section-heading {
+  margin-bottom: 19px;
+}
+
+.employer-status-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+  padding: 18px;
+  border: 1px solid var(--auth-border);
+  border-radius: 3px;
+  background: var(--auth-bg);
+}
+
+.employer-status-indicator {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: #d5a33d;
+  box-shadow: 0 0 0 4px color-mix(in srgb, #d5a33d 15%, transparent);
+}
+
+.employer-status-panel strong {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--auth-text);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.employer-status-panel p {
+  margin: 0;
+  color: var(--auth-muted);
+  font-size: 11px;
+  line-height: 1.8;
+}
+
+.employer-verification-section:has(.employer-status-panel strong:first-child) {
+  min-width: 0;
+}
+
+.employer-verification-section
+  .employer-status-panel:has(strong:first-child) {
+  overflow-wrap: anywhere;
+}
+
+/* =========================================
    RESPONSIVE
 ========================================= */
 
@@ -1044,6 +1173,11 @@
   .profile-form-actions .auth-submit-button {
     width: 100%;
   }
+
+  .employer-company-summary {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
 }
 
 @media (max-width: 380px) {
@@ -1070,6 +1204,10 @@
   .profile-option {
     padding: 0 9px;
     font-size: 9px;
+  }
+
+  .employer-status-panel {
+    padding: 14px;
   }
 }
 

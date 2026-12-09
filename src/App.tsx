@@ -30,6 +30,8 @@ import {
 
 import "./App.css";
 
+import { Link } from "react-router-dom";
+
 type SortOption =
   | "newest"
   | "oldest"
@@ -509,9 +511,9 @@ function App() {
             )}
           </button>
 
-          <a className="header-cta" href="#discover">
-            MOVE FORWARD <ArrowUpRight size={15} />
-          </a>
+          <Link className="header-cta" to="/signup/employer">
+  POST A JOB <ArrowUpRight size={15} />
+</Link>
         </div>
       </header>
 

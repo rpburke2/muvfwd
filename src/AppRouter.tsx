@@ -14,6 +14,11 @@ import { supabase } from "./lib/supabase";
 import type { User } from "@supabase/supabase-js";
 import HomePage from "./App";
 import "./Auth.css";
+import {
+  EmployerSignupPage,
+  EmployerCompanySetupPage,
+  EmployerDashboardPage,
+} from "./EmployerOnboarding";
 
 type Theme = "light" | "dark";
 
@@ -452,40 +457,6 @@ function JobSeekerSignupPage() {
         <span aria-hidden="true">◇</span>
         Your profile is private by default. You control what you share.
       </p>
-    </AuthLayout>
-  );
-}
-
-function SignupFlowPlaceholder({
-  type,
-}: {
-  type: "job seeker" | "employer";
-}) {
-  const isSeeker = type === "job seeker";
-
-  return (
-    <AuthLayout
-      eyebrow={isSeeker ? "JOB SEEKER REGISTRATION" : "EMPLOYER REGISTRATION"}
-      title={isSeeker ? "Let's move your career forward." : "Let's build your team."}
-      description={
-        isSeeker
-          ? "Your job seeker account setup will begin here."
-          : "Your company and employer account setup will begin here."
-      }
-    >
-      <div className="auth-placeholder-panel">
-        <span className="auth-placeholder-symbol" aria-hidden="true">
-          {isSeeker ? "↗" : "+"}
-        </span>
-        <h2>Coming up next.</h2>
-        <p>
-          This is where we'll build your {type} registration experience.
-          No account has been created yet.
-        </p>
-        <Link to="/signup" className="auth-secondary-link">
-          ← Choose a different account type
-        </Link>
-      </div>
     </AuthLayout>
   );
 }
@@ -1582,6 +1553,7 @@ function JobSeekerProfilePage() {
   );
 }
 
+
 function AppRouter() {
   return (
     <Routes>
@@ -1596,7 +1568,25 @@ function AppRouter() {
 
       <Route
         path="/signup/employer"
-        element={<SignupFlowPlaceholder type="employer" />}
+        element={<EmployerSignupPage />}
+      />
+
+      <Route
+        path="/signup/employer/company"
+        element={
+          <ProtectedRoute>
+            <EmployerCompanySetupPage />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/employer"
+        element={
+          <ProtectedRoute>
+            <EmployerDashboardPage />
+          </ProtectedRoute>
+        }
       />
 
       <Route path="/login" element={<LoginPage />} />
@@ -1636,5 +1626,6 @@ function AppRouter() {
     </Routes>
   );
 }
+
 
 export default AppRouter;
