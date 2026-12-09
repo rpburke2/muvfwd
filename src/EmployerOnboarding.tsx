@@ -256,7 +256,7 @@ export function EmployerSignupPage() {
     <EmployerLayout
       eyebrow="EMPLOYER REGISTRATION"
       title="Let's build your team."
-      description="Create your personal MuvFwd account first. You'll set up your company profile in the next step."
+      description="One MuvFwd account gives you access to your employer workspace and the ability to manage job postings."
     >
       <div className="auth-form-panel">
         <div className="auth-form-intro">
@@ -265,8 +265,8 @@ export function EmployerSignupPage() {
           </span>
           <h2>Create your employer account</h2>
           <p>
-            Your account belongs to you. Company access and team permissions
-            will be managed separately.
+            Create your MuvFwd login credentials to get started. 
+            In the next step, you'll set up your employer profile.
           </p>
         </div>
 
