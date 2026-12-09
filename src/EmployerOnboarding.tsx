@@ -515,7 +515,7 @@ export function EmployerCompanySetupPage() {
         if (error || !user) {
           navigate("/login", {
             replace: true,
-            state: { from: "/signup/employer/company" },
+            state: { requestedPath: "/signup/employer/company" },
           });
           return;
         }
@@ -608,7 +608,7 @@ export function EmployerCompanySetupPage() {
       if (userError || !user) {
         navigate("/login", {
           replace: true,
-          state: { from: "/signup/employer/company" },
+          state: { requestedPath: "/signup/employer/company" },
         });
         return;
       }
@@ -827,7 +827,7 @@ export function EmployerDashboardPage() {
         if (userError || !user) {
           navigate("/login", {
             replace: true,
-            state: { from: "/employer" },
+            state: { requestedPath: "/employer" },
           });
           return;
         }

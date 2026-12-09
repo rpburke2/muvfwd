@@ -6,16 +6,14 @@ import {
   Navigate,
   Route,
   Routes,
-  useLocation,
   useNavigate,
 } from "react-router-dom";
-import { Moon, Sun, Eye, EyeOff, Check, LogOut } from "lucide-react";
+import { Moon, Sun, Check, LogOut } from "lucide-react";
 import { supabase } from "./lib/supabase";
 import type { User } from "@supabase/supabase-js";
 import HomePage from "./App";
 import "./Auth.css";
 import {
-  EmployerSignupPage,
   EmployerCompanySetupPage,
   EmployerDashboardPage,
 } from "./EmployerOnboarding";
@@ -144,579 +142,6 @@ function AuthLayout({
     </main>
   );
 }
-
-
-function SignupPage() {
-  return (
-    <AuthLayout
-      eyebrow="GET STARTED"
-      title="What's your next move?"
-      description="Choose the type of account you want to create. Job seeker and employer accounts are separate."
-    >
-      <div className="account-choice-grid">
-        <Link to="/signup/job-seeker" className="account-choice-card seeker-card">
-          <div className="account-choice-top">
-            <span className="account-choice-icon seeker-icon" aria-hidden="true">
-              ↗
-            </span>
-            <span className="account-choice-arrow" aria-hidden="true">→</span>
-          </div>
-
-          <div className="account-choice-copy">
-            <span className="account-choice-label">FOR YOUR CAREER</span>
-            <h2>I'm looking<br />for a job.</h2>
-            <p>
-              Discover opportunities, build your career profile, and keep
-              track of the jobs that interest you.
-            </p>
-          </div>
-
-          <span className="account-choice-action">
-            CREATE A JOB SEEKER ACCOUNT <span aria-hidden="true">↗</span>
-          </span>
-        </Link>
-
-        <Link to="/signup/employer" className="account-choice-card employer-card">
-          <div className="account-choice-top">
-            <span className="account-choice-icon employer-icon" aria-hidden="true">
-              +
-            </span>
-            <span className="account-choice-arrow" aria-hidden="true">→</span>
-          </div>
-
-          <div className="account-choice-copy">
-            <span className="account-choice-label">FOR YOUR TEAM</span>
-            <h2>I'm hiring.</h2>
-            <p>
-              Set up your company presence, prepare to manage your hiring
-              team, and reach technology-focused candidates.
-            </p>
-          </div>
-
-          <span className="account-choice-action">
-            CREATE AN EMPLOYER ACCOUNT <span aria-hidden="true">↗</span>
-          </span>
-        </Link>
-      </div>
-
-      <div className="auth-existing-account">
-        Already have an account? <Link to="/login">Sign in</Link>
-      </div>
-
-      <p className="auth-privacy-note">
-        <span aria-hidden="true">◇</span>
-        Your account information stays private. You choose what to share.
-      </p>
-    </AuthLayout>
-  );
-}
-
-
-function JobSeekerSignupPage() {
-  const navigate = useNavigate();
-
-  const [showPassword, setShowPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [passwordError, setPasswordError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-
-    setPasswordError("");
-    setNotice("");
-
-    const form = event.currentTarget;
-    const data = new FormData(form);
-
-    const firstName = String(data.get("firstName") ?? "").trim();
-    const lastName = String(data.get("lastName") ?? "").trim();
-    const email = String(data.get("email") ?? "").trim().toLowerCase();
-    const password = String(data.get("password") ?? "");
-    const confirmPassword = String(data.get("confirmPassword") ?? "");
-
-    if (!firstName || !lastName) {
-      setPasswordError("Please enter your first and last name.");
-      return;
-    }
-
-    if (password.length < 10) {
-      setPasswordError("Your password must be at least 10 characters.");
-      return;
-    }
-
-    if (password.length > 128) {
-      setPasswordError("Your password must be 128 characters or fewer.");
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setPasswordError("Those passwords don't match. Please try again.");
-      return;
-    }
-
-    setIsSubmitting(true);
-
-    try {
-      const { data: signupData, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback`,
-          data: {
-  first_name: firstName,
-  last_name: lastName,
-  account_type: "job_seeker",
-},
-        },
-      });
-
-      if (error) {
-        throw error;
-      }
-
-      if (signupData.user && signupData.user.identities?.length === 0) {
-        setNotice(
-          "We couldn't create an account with those details. If you already registered, try signing in or resetting your password.",
-        );
-        return;
-      }
-
-      form.reset();
-
-      if (signupData.session) {
-  setNotice(
-    "Your account has been created and you're signed in. Your profile setup is the next step.",
-  );
-} else {
-  navigate("/signup/check-email", {
-    replace: true,
-    state: {
-      email,
-      accountType: "job_seeker",
-    },
-  });
-}
-    } catch {
-      setPasswordError(
-        "We couldn't create your account right now. Please check your information and try again.",
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  return (
-    <AuthLayout
-      eyebrow="JOB SEEKER REGISTRATION"
-      title="Let's move your career forward."
-      description="Start with the basics. You can build out your career profile after your account is set up."
-    >
-      <div className="auth-form-panel">
-        <div className="auth-form-intro">
-          <span className="auth-form-step">STEP 01 <span>OF 02</span></span>
-          <h2>Create your account</h2>
-          <p>
-            Use an email address you can access. We'll use it for account
-            verification and important updates.
-          </p>
-        </div>
-
-        <form className="auth-form" onSubmit={handleSubmit}>
-          <div className="auth-form-row">
-            <label className="auth-field">
-              <span>First name</span>
-              <input
-                type="text"
-                name="firstName"
-                autoComplete="given-name"
-                placeholder="First name"
-                maxLength={80}
-                required
-                disabled={isSubmitting}
-              />
-            </label>
-
-            <label className="auth-field">
-              <span>Last name</span>
-              <input
-                type="text"
-                name="lastName"
-                autoComplete="family-name"
-                placeholder="Last name"
-                maxLength={80}
-                required
-                disabled={isSubmitting}
-              />
-            </label>
-          </div>
-
-          <label className="auth-field">
-            <span>Email address</span>
-            <input
-              type="email"
-              name="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              maxLength={254}
-              required
-              disabled={isSubmitting}
-            />
-          </label>
-
-          <label className="auth-field">
-            <span>Password</span>
-            <div className="auth-password-wrap">
-              <input
-                type={showPassword ? "text" : "password"}
-                name="password"
-                autoComplete="new-password"
-                placeholder="At least 10 characters"
-                minLength={10}
-                maxLength={128}
-                required
-                disabled={isSubmitting}
-              />
-              <button
-                className="auth-password-toggle"
-                type="button"
-                onClick={() => setShowPassword((value) => !value)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                disabled={isSubmitting}
-              >
-                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-              </button>
-            </div>
-            <small>Use at least 10 characters.</small>
-          </label>
-
-          <label className="auth-field">
-            <span>Confirm password</span>
-            <div className="auth-password-wrap">
-              <input
-                type={showConfirmPassword ? "text" : "password"}
-                name="confirmPassword"
-                autoComplete="new-password"
-                placeholder="Enter your password again"
-                minLength={10}
-                maxLength={128}
-                required
-                disabled={isSubmitting}
-              />
-              <button
-                className="auth-password-toggle"
-                type="button"
-                onClick={() => setShowConfirmPassword((value) => !value)}
-                aria-label={
-                  showConfirmPassword ? "Hide password" : "Show password"
-                }
-                disabled={isSubmitting}
-              >
-                {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-              </button>
-            </div>
-          </label>
-
-          {passwordError && (
-            <p className="auth-form-error" role="alert">
-              {passwordError}
-            </p>
-          )}
-
-          <label className="auth-consent">
-            <input
-              type="checkbox"
-              name="terms"
-              required
-              disabled={isSubmitting}
-            />
-            <span>
-              I agree to the <Link to="/terms">Terms of Service</Link> and
-              acknowledge the <Link to="/privacy">Privacy Policy</Link>.
-            </span>
-          </label>
-
-          <button
-            className="auth-submit-button"
-            type="submit"
-            disabled={isSubmitting}
-          >
-            {isSubmitting ? "CREATING ACCOUNT..." : "CREATE ACCOUNT"}
-            <span aria-hidden="true">{isSubmitting ? "…" : "↗"}</span>
-          </button>
-
-          {notice && (
-            <p className="auth-form-notice" role="status">
-              {notice}
-            </p>
-          )}
-        </form>
-
-        <div className="auth-form-bottom">
-          Already have an account? <Link to="/login">Sign in</Link>
-        </div>
-      </div>
-
-      <div className="auth-form-back">
-        <Link to="/signup" className="auth-secondary-link">
-          ← Choose a different account type
-        </Link>
-      </div>
-
-      <p className="auth-privacy-note">
-        <span aria-hidden="true">◇</span>
-        Your profile is private by default. You control what you share.
-      </p>
-    </AuthLayout>
-  );
-}
-
-function EmailConfirmationPage() {
-  const location = useLocation();
-
-  const state = location.state as {
-    email?: string;
-    accountType?: AccountType;
-  } | null;
-
-  const email = state?.email;
-  const accountLabel =
-    state?.accountType === "employer" ? "employer" : "job seeker";
-
-  return (
-    <AuthLayout
-      eyebrow="ACCOUNT CONFIRMATION"
-      title="Check your email to confirm your account."
-      description="You're one step away from getting started with MuvFwd."
-    >
-      <div className="auth-placeholder-panel">
-        <span className="auth-placeholder-symbol" aria-hidden="true">
-          ✉
-        </span>
-
-        <h2>Confirmation email sent</h2>
-
-        <p>
-          We've sent a confirmation link to:
-        </p>
-
-        {email && (
-          <p>
-            <strong>{email}</strong>
-          </p>
-        )}
-
-        <p>
-          To activate your {accountLabel} account, open the email from
-          Supabase and click the confirmation link.
-        </p>
-
-        <p>
-          Once your email is confirmed, return to MuvFwd and sign in
-          using the email address and password you registered with.
-        </p>
-
-        <p>
-          Can't find the email? Check your spam or junk folder.
-        </p>
-
-        <Link to="/login" className="auth-secondary-link">
-          Continue to sign in →
-        </Link>
-      </div>
-    </AuthLayout>
-  );
-}
-
-
-function LoginPage() {
-  const [showPassword, setShowPassword] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const navigate = useNavigate();
-  const location = useLocation();
-
-  const requestedPath = (
-    location.state as { from?: string } | null
-  )?.from;
-
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setErrorMessage("");
-
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    const email = String(data.get("email") ?? "").trim().toLowerCase();
-    const password = String(data.get("password") ?? "");
-
-    if (!email || !password) {
-      setErrorMessage("Enter your email address and password.");
-      return;
-    }
-
-    setIsSubmitting(true);
-
-    try {
-      const { data: signInData, error: signInError } =
-        await supabase.auth.signInWithPassword({
-          email,
-          password,
-        });
-
-      if (signInError || !signInData.user) {
-        setErrorMessage(
-          "We couldn't sign you in with those details. Check your email and password, or reset your password if needed.",
-        );
-        return;
-      }
-
-      const { data: profile, error: profileError } = await supabase
-        .from("profiles")
-        .select("account_type")
-        .eq("id", signInData.user.id)
-        .single();
-
-      if (
-        profileError ||
-        !profile ||
-        (profile.account_type !== "job_seeker" &&
-          profile.account_type !== "employer")
-      ) {
-        console.error("Account type lookup failed:", profileError);
-
-        await supabase.auth.signOut();
-
-        setErrorMessage(
-          "We couldn't verify your account type. Please try again or contact support if the problem continues.",
-        );
-        return;
-      }
-
-      const accountType = profile.account_type as AccountType;
-
-      // Platform administration is independently authorized by AdminDashboard.
-      if (requestedPath === "/admin") {
-        navigate("/admin", { replace: true });
-        return;
-      }
-
-      // Only honor requested destinations that belong to this account type.
-      if (
-        accountType === "employer" &&
-        (requestedPath === "/employer" ||
-          requestedPath === "/signup/employer/company")
-      ) {
-        navigate(requestedPath, { replace: true });
-        return;
-      }
-
-      if (accountType === "job_seeker" && requestedPath === "/app") {
-        navigate("/app", { replace: true });
-        return;
-      }
-
-      // Otherwise, send the user to their account's home.
-      navigate(
-        accountType === "employer" ? "/employer" : "/app",
-        { replace: true },
-      );
-    } catch (error) {
-      console.error("Login failed:", error);
-
-      setErrorMessage(
-        "We couldn't sign you in right now. Please try again in a moment.",
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  return (
-    <AuthLayout
-      eyebrow="YOUR ACCOUNT"
-      title="Welcome back."
-      description="Sign in to pick up where you left off."
-    >
-      <div className="auth-form-panel">
-        <div className="auth-form-intro">
-          <h2>Sign in to MuvFwd</h2>
-          <p>Use the email address and password associated with your account.</p>
-        </div>
-
-        <form className="auth-form" onSubmit={handleSubmit}>
-          <label className="auth-field">
-            <span>Email address</span>
-            <input
-              type="email"
-              name="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              maxLength={254}
-              required
-              disabled={isSubmitting}
-            />
-          </label>
-
-          <label className="auth-field">
-            <span>Password</span>
-            <div className="auth-password-wrap">
-              <input
-                type={showPassword ? "text" : "password"}
-                name="password"
-                autoComplete="current-password"
-                placeholder="Enter your password"
-                maxLength={128}
-                required
-                disabled={isSubmitting}
-              />
-              <button
-                className="auth-password-toggle"
-                type="button"
-                onClick={() => setShowPassword((value) => !value)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                disabled={isSubmitting}
-              >
-                {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-              </button>
-            </div>
-          </label>
-
-          <div className="auth-form-back">
-            <Link to="/forgot-password" className="auth-secondary-link">
-              Forgot your password?
-            </Link>
-          </div>
-
-          {errorMessage && (
-            <p className="auth-form-error" role="alert">
-              {errorMessage}
-            </p>
-          )}
-
-          <button
-            className="auth-submit-button"
-            type="submit"
-            disabled={isSubmitting}
-          >
-            {isSubmitting ? "SIGNING IN..." : "SIGN IN"}
-            <span aria-hidden="true">{isSubmitting ? "…" : "↗"}</span>
-          </button>
-        </form>
-
-        <div className="auth-form-bottom">
-          Don't have an account? <Link to="/signup">Create one</Link>
-        </div>
-      </div>
-
-      <p className="auth-privacy-note">
-        <span aria-hidden="true">◇</span>
-        Your account information stays private. You choose what to share.
-      </p>
-    </AuthLayout>
-  );
-}
-
 
 function ForgotPasswordPage() {
   const [notice, setNotice] = useState("");
@@ -908,7 +333,7 @@ function PasswordRecoveryForm() {
               aria-label={showPassword ? "Hide password" : "Show password"}
               disabled={isSubmitting}
             >
-              {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              {showPassword ? "Hide" : "Show"}
             </button>
           </div>
           <small>Use at least 10 characters.</small>
@@ -936,7 +361,7 @@ function PasswordRecoveryForm() {
               }
               disabled={isSubmitting}
             >
-              {showConfirmPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+              {showConfirmPassword ? "Hide" : "Show"}
             </button>
           </div>
         </label>
@@ -1088,7 +513,6 @@ function AuthCallbackPage() {
   );
 }
 
-
 function ProtectedRoute({
   children,
   allowedAccountTypes,
@@ -1204,7 +628,7 @@ function ProtectedRoute({
       <Navigate
         to="/login"
         replace
-        state={{ from: window.location.pathname }}
+        state={{ requestedPath: window.location.pathname }}
       />
     );
   }
@@ -1359,7 +783,9 @@ function JobSeekerProfilePage() {
         } = await supabase.auth.getUser();
 
         if (userError || !currentUser) {
-          throw new Error("Your session could not be verified. Please sign in again.");
+          throw new Error(
+            "Your session could not be verified. Please sign in again.",
+          );
         }
 
         const [sharedResult, seekerResult] = await Promise.all([
@@ -1769,74 +1195,67 @@ function JobSeekerProfilePage() {
   );
 }
 
-
 function AppRouter() {
   return (
     <Routes>
+      {/* Public job discovery homepage */}
       <Route path="/" element={<HomePage />} />
 
-      <Route path="/signup" element={<SignupPage />} />
+      {/* Legacy auth URLs now open the shared authentication modal */}
+      <Route path="/login" element={<HomePage />} />
+      <Route path="/signup" element={<HomePage />} />
+      <Route path="/signup/job-seeker" element={<HomePage />} />
+      <Route path="/signup/employer" element={<HomePage />} />
 
+      {/* Employer company setup and dashboard */}
       <Route
-        path="/signup/job-seeker"
-        element={<JobSeekerSignupPage />}
+        path="/signup/employer/company"
+        element={
+          <ProtectedRoute allowedAccountTypes={["employer"]}>
+            <EmployerCompanySetupPage />
+          </ProtectedRoute>
+        }
       />
 
       <Route
-  path="/signup/check-email"
-  element={<EmailConfirmationPage />}
-/>
-
-      <Route
-        path="/signup/employer"
-        element={<EmployerSignupPage />}
+        path="/employer"
+        element={
+          <ProtectedRoute allowedAccountTypes={["employer"]}>
+            <EmployerDashboardPage />
+          </ProtectedRoute>
+        }
       />
 
-      <Route
-  path="/signup/employer/company"
-  element={
-    <ProtectedRoute allowedAccountTypes={["employer"]}>
-      <EmployerCompanySetupPage />
-    </ProtectedRoute>
-  }
-/>
-
-      <Route
-  path="/employer"
-  element={
-    <ProtectedRoute allowedAccountTypes={["employer"]}>
-      <EmployerDashboardPage />
-    </ProtectedRoute>
-  }
-/>
-
-      <Route path="/login" element={<LoginPage />} />
-
+      {/* Password recovery remains a separate flow */}
       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
+      {/* Supabase email confirmation and recovery callback */}
       <Route
         path="/auth/callback"
         element={<AuthCallbackPage />}
       />
 
+      {/* Job seeker account workspace */}
       <Route
-  path="/app"
-  element={
-    <ProtectedRoute allowedAccountTypes={["job_seeker"]}>
-      <JobSeekerProfilePage />
-    </ProtectedRoute>
-  }
-/>
+        path="/app"
+        element={
+          <ProtectedRoute allowedAccountTypes={["job_seeker"]}>
+            <JobSeekerProfilePage />
+          </ProtectedRoute>
+        }
+      />
 
+      {/* Platform administration */}
       <Route
-  path="/admin"
-  element={
-    <ProtectedRoute>
-      <AdminDashboard />
-    </ProtectedRoute>
-  }
-/>
+        path="/admin"
+        element={
+          <ProtectedRoute>
+            <AdminDashboard />
+          </ProtectedRoute>
+        }
+      />
 
+      {/* Unknown routes */}
       <Route
         path="*"
         element={
@@ -1856,6 +1275,5 @@ function AppRouter() {
     </Routes>
   );
 }
-
 
 export default AppRouter;
