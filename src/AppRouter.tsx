@@ -9,12 +9,46 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-import { Moon, Sun, Eye, EyeOff } from "lucide-react";
+import { Moon, Sun, Eye, EyeOff, Check, LogOut } from "lucide-react";
 import { supabase } from "./lib/supabase";
+import type { User } from "@supabase/supabase-js";
 import HomePage from "./App";
 import "./Auth.css";
 
 type Theme = "light" | "dark";
+
+type ProfileData = {
+  first_name: string;
+  last_name: string;
+  professional_title: string;
+  location: string;
+  desired_roles: string[];
+  desired_workplaces: string[];
+  desired_employment_types: string[];
+  bio: string;
+};
+
+const EMPTY_PROFILE: ProfileData = {
+  first_name: "",
+  last_name: "",
+  professional_title: "",
+  location: "",
+  desired_roles: [],
+  desired_workplaces: [],
+  desired_employment_types: [],
+  bio: "",
+};
+
+const WORKPLACE_OPTIONS = ["Remote", "Hybrid", "Onsite"];
+
+const EMPLOYMENT_OPTIONS = [
+  "Full-time",
+  "Part-time",
+  "Contract",
+  "Internship",
+];
+
+const MAX_DESIRED_ROLES = 20;
 
 function getSavedTheme(): Theme {
   try {
@@ -928,8 +962,7 @@ function AuthCallbackPage() {
           </span>
           <h2>Email confirmed</h2>
           <p>
-            Your account is verified. Sign in to continue when your account
-            dashboard is available.
+            Your account is verified. Sign in to access your MuvFwd profile.
           </p>
           <Link to="/login" className="auth-secondary-link">
             Continue to sign in →
@@ -1024,10 +1057,317 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-function AccountPlaceholder() {
+function ProfileField({
+  label,
+  value,
+  onChange,
+  placeholder,
+  maxLength,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  maxLength: number;
+}) {
+  return (
+    <label className="auth-field">
+      <span>{label}</span>
+      <input
+        type="text"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        maxLength={maxLength}
+      />
+    </label>
+  );
+}
+
+function ProfileMultiSelect({
+  label,
+  description,
+  options,
+  selected,
+  onChange,
+  maxSelections,
+}: {
+  label: string;
+  description: string;
+  options: string[];
+  selected: string[];
+  onChange: (selected: string[]) => void;
+  maxSelections: number;
+}) {
+  function toggleOption(option: string) {
+    if (selected.includes(option)) {
+      onChange(selected.filter((item) => item !== option));
+      return;
+    }
+
+    if (selected.length >= maxSelections) {
+      return;
+    }
+
+    onChange([...selected, option]);
+  }
+
+  return (
+    <fieldset className="profile-option-group">
+      <legend>{label}</legend>
+      <p className="profile-option-description">{description}</p>
+
+      <div className="profile-option-list">
+        {options.map((option) => {
+          const isSelected = selected.includes(option);
+
+          return (
+            <label
+              className={`profile-option ${isSelected ? "is-selected" : ""}`}
+              key={option}
+            >
+              <input
+                type="checkbox"
+                checked={isSelected}
+                onChange={() => toggleOption(option)}
+                disabled={!isSelected && selected.length >= maxSelections}
+              />
+              <span className="profile-option-indicator">
+                {isSelected && <Check size={13} />}
+              </span>
+              <span>{option}</span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+function JobSeekerProfilePage() {
   const navigate = useNavigate();
+  const [user, setUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<ProfileData>(EMPTY_PROFILE);
+
+  // Keep this as text while the user types. Parse it only when saving.
+  const [desiredRolesInput, setDesiredRolesInput] = useState("");
+
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    let isActive = true;
+
+    async function loadProfile() {
+      setIsLoading(true);
+      setErrorMessage("");
+
+      try {
+        const {
+          data: { user: currentUser },
+          error: userError,
+        } = await supabase.auth.getUser();
+
+        if (userError || !currentUser) {
+          throw new Error("Your session could not be verified. Please sign in again.");
+        }
+
+        const [sharedResult, seekerResult] = await Promise.all([
+          supabase
+            .from("profiles")
+            .select("first_name, last_name")
+            .eq("id", currentUser.id)
+            .single(),
+          supabase
+            .from("job_seeker_profiles")
+            .select(
+              "professional_title, location, desired_roles, desired_workplaces, desired_employment_types, bio",
+            )
+            .eq("user_id", currentUser.id)
+            .maybeSingle(),
+        ]);
+
+        if (sharedResult.error) {
+          throw sharedResult.error;
+        }
+
+        if (seekerResult.error) {
+          throw seekerResult.error;
+        }
+
+        const sharedProfile = sharedResult.data;
+        const seekerProfile = seekerResult.data;
+
+        if (!isActive) {
+          return;
+        }
+
+        const savedRoles = seekerProfile?.desired_roles ?? [];
+
+        setUser(currentUser);
+        setProfile({
+          first_name: sharedProfile.first_name ?? "",
+          last_name: sharedProfile.last_name ?? "",
+          professional_title: seekerProfile?.professional_title ?? "",
+          location: seekerProfile?.location ?? "",
+          desired_roles: savedRoles,
+          desired_workplaces: seekerProfile?.desired_workplaces ?? [],
+          desired_employment_types:
+            seekerProfile?.desired_employment_types ?? [],
+          bio: seekerProfile?.bio ?? "",
+        });
+
+        setDesiredRolesInput(savedRoles.join(", "));
+      } catch (error) {
+        console.error("Profile loading failed:", error);
+
+        if (isActive) {
+          setErrorMessage(
+            "We couldn't load your profile. Please refresh the page or sign in again.",
+          );
+        }
+      } finally {
+        if (isActive) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    loadProfile();
+
+    return () => {
+      isActive = false;
+    };
+  }, []);
+
+  function updateProfile<K extends keyof ProfileData>(
+    field: K,
+    value: ProfileData[K],
+  ) {
+    setProfile((current) => ({
+      ...current,
+      [field]: value,
+    }));
+
+    setNotice("");
+    setErrorMessage("");
+  }
+
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setErrorMessage("");
+    setNotice("");
+
+    if (!user) {
+      setErrorMessage("Your session has expired. Please sign in again.");
+      return;
+    }
+
+    const firstName = profile.first_name.trim();
+    const lastName = profile.last_name.trim();
+    const title = profile.professional_title.trim();
+    const location = profile.location.trim();
+    const bio = profile.bio.trim();
+
+    const desiredRoles = desiredRolesInput
+      .split(",")
+      .map((role) => role.trim())
+      .filter(Boolean);
+
+    if (!firstName || !lastName) {
+      setErrorMessage("Please enter your first and last name.");
+      return;
+    }
+
+    if (desiredRoles.length > MAX_DESIRED_ROLES) {
+      setErrorMessage("You can enter up to 20 desired roles.");
+      return;
+    }
+
+    setIsSaving(true);
+
+    try {
+      const seekerValues = {
+        professional_title: title || null,
+        location: location || null,
+        desired_roles: desiredRoles,
+        desired_workplaces: profile.desired_workplaces,
+        desired_employment_types: profile.desired_employment_types,
+        bio: bio || null,
+      };
+
+      // Check whether this user's job-seeker row already exists.
+      // This avoids an upsert that can require broader UPDATE privileges.
+      const { data: existingSeekerProfile, error: lookupError } =
+        await supabase
+          .from("job_seeker_profiles")
+          .select("user_id")
+          .eq("user_id", user.id)
+          .maybeSingle();
+
+      if (lookupError) {
+        throw lookupError;
+      }
+
+      if (existingSeekerProfile) {
+        const { error: seekerUpdateError } = await supabase
+          .from("job_seeker_profiles")
+          .update(seekerValues)
+          .eq("user_id", user.id);
+
+        if (seekerUpdateError) {
+          throw seekerUpdateError;
+        }
+      } else {
+        const { error: seekerInsertError } = await supabase
+          .from("job_seeker_profiles")
+          .insert({
+            user_id: user.id,
+            ...seekerValues,
+          });
+
+        if (seekerInsertError) {
+          throw seekerInsertError;
+        }
+      }
+
+      const { error: sharedError } = await supabase
+        .from("profiles")
+        .update({
+          first_name: firstName,
+          last_name: lastName,
+        })
+        .eq("id", user.id);
+
+      if (sharedError) {
+        throw sharedError;
+      }
+
+      setProfile((current) => ({
+        ...current,
+        first_name: firstName,
+        last_name: lastName,
+        professional_title: title,
+        location,
+        desired_roles: desiredRoles,
+        bio,
+      }));
+
+      setDesiredRolesInput(desiredRoles.join(", "));
+      setNotice("Your profile has been saved.");
+    } catch (error) {
+      console.error("Profile save failed:", error);
+
+      setErrorMessage(
+        "We couldn't save your profile. Your changes are still on this page. Please try again.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
 
   async function handleSignOut() {
     setIsSigningOut(true);
@@ -1044,37 +1384,199 @@ function AccountPlaceholder() {
     navigate("/login", { replace: true });
   }
 
+  const displayName =
+    `${profile.first_name} ${profile.last_name}`.trim() || "Your profile";
+
   return (
     <AuthLayout
-      eyebrow="YOUR ACCOUNT"
-      title="Welcome to MuvFwd."
-      description="You're signed in. Your account workspace is the next step."
+      eyebrow="JOB SEEKER WORKSPACE"
+      title="Your next move starts here."
+      description="Build your private career profile and tell MuvFwd what opportunities you're looking for."
     >
-      <div className="auth-placeholder-panel">
-        <span className="auth-placeholder-symbol" aria-hidden="true">
-          ✓
-        </span>
-        <h2>You're signed in.</h2>
-        <p>
-          Your account is active. We'll build out your private profile and
-          account dashboard next.
-        </p>
+      <div className="profile-workspace">
+        <div className="profile-workspace-header">
+          <div>
+            <span className="profile-section-eyebrow">YOUR ACCOUNT</span>
+            <h2>{displayName}</h2>
+            <p>
+              {user?.email ?? "Your account"} · Your profile is private by
+              default.
+            </p>
+          </div>
 
-        {errorMessage && (
-          <p className="auth-form-error" role="alert">
+          <button
+            className="profile-signout-button"
+            type="button"
+            onClick={handleSignOut}
+            disabled={isSigningOut || isLoading}
+          >
+            <LogOut size={15} />
+            {isSigningOut ? "SIGNING OUT..." : "SIGN OUT"}
+          </button>
+        </div>
+
+        {isLoading ? (
+          <div className="profile-state-panel">
+            <span className="profile-loading-indicator" />
+            <p role="status">Loading your profile...</p>
+          </div>
+        ) : (
+          <form className="profile-form" onSubmit={handleSave}>
+            <section className="profile-section">
+              <div className="profile-section-heading">
+                <span>01</span>
+                <div>
+                  <h3>Personal information</h3>
+                  <p>The basics associated with your account.</p>
+                </div>
+              </div>
+
+              <div className="profile-form-grid">
+                <ProfileField
+                  label="First name"
+                  value={profile.first_name}
+                  onChange={(value) => updateProfile("first_name", value)}
+                  placeholder="First name"
+                  maxLength={100}
+                />
+
+                <ProfileField
+                  label="Last name"
+                  value={profile.last_name}
+                  onChange={(value) => updateProfile("last_name", value)}
+                  placeholder="Last name"
+                  maxLength={100}
+                />
+
+                <ProfileField
+                  label="Location"
+                  value={profile.location}
+                  onChange={(value) => updateProfile("location", value)}
+                  placeholder="City, state or region"
+                  maxLength={200}
+                />
+              </div>
+            </section>
+
+            <section className="profile-section">
+              <div className="profile-section-heading">
+                <span>02</span>
+                <div>
+                  <h3>Professional profile</h3>
+                  <p>Give employers and future opportunities some context.</p>
+                </div>
+              </div>
+
+              <div className="profile-form-grid">
+                <ProfileField
+                  label="Professional title"
+                  value={profile.professional_title}
+                  onChange={(value) =>
+                    updateProfile("professional_title", value)
+                  }
+                  placeholder="e.g. Front-end Developer"
+                  maxLength={150}
+                />
+
+                <label className="auth-field profile-bio-field">
+                  <span>Professional bio</span>
+                  <textarea
+                    value={profile.bio}
+                    onChange={(event) =>
+                      updateProfile("bio", event.target.value)
+                    }
+                    placeholder="A short introduction about your experience, skills, and what you're looking for..."
+                    maxLength={2000}
+                    rows={5}
+                  />
+                  <small>{profile.bio.length}/2000 characters</small>
+                </label>
+              </div>
+            </section>
+
+            <section className="profile-section">
+              <div className="profile-section-heading">
+                <span>03</span>
+                <div>
+                  <h3>Job preferences</h3>
+                  <p>Choose the kinds of opportunities that interest you.</p>
+                </div>
+              </div>
+
+              <div className="profile-preference-stack">
+                <div className="auth-field">
+                  <label htmlFor="desired-roles">Desired roles</label>
+                  <input
+                    id="desired-roles"
+                    type="text"
+                    value={desiredRolesInput}
+                    onChange={(event) => {
+                      setDesiredRolesInput(event.target.value);
+                      setNotice("");
+                      setErrorMessage("");
+                    }}
+                    placeholder="e.g. Front-end Developer, UX Designer"
+                    maxLength={1000}
+                  />
+                  <small>Separate roles with commas. Up to 20 roles.</small>
+                </div>
+
+                <ProfileMultiSelect
+                  label="Workplace preferences"
+                  description="Select all that work for you."
+                  options={WORKPLACE_OPTIONS}
+                  selected={profile.desired_workplaces}
+                  onChange={(value) =>
+                    updateProfile("desired_workplaces", value)
+                  }
+                  maxSelections={10}
+                />
+
+                <ProfileMultiSelect
+                  label="Employment preferences"
+                  description="Select all employment types you're open to."
+                  options={EMPLOYMENT_OPTIONS}
+                  selected={profile.desired_employment_types}
+                  onChange={(value) =>
+                    updateProfile("desired_employment_types", value)
+                  }
+                  maxSelections={10}
+                />
+              </div>
+            </section>
+
+            {errorMessage && (
+              <p className="auth-form-error profile-feedback" role="alert">
+                {errorMessage}
+              </p>
+            )}
+
+            {notice && (
+              <p className="auth-form-notice profile-feedback" role="status">
+                <Check size={15} /> {notice}
+              </p>
+            )}
+
+            <div className="profile-form-actions">
+              <span>Your profile is private and visible only to you.</span>
+
+              <button
+                className="auth-submit-button"
+                type="submit"
+                disabled={isSaving}
+              >
+                {isSaving ? "SAVING PROFILE..." : "SAVE PROFILE"}
+                <span aria-hidden="true">{isSaving ? "…" : "↗"}</span>
+              </button>
+            </div>
+          </form>
+        )}
+
+        {errorMessage && isLoading && (
+          <p className="auth-form-error profile-feedback" role="alert">
             {errorMessage}
           </p>
         )}
-
-        <button
-          className="auth-submit-button"
-          type="button"
-          onClick={handleSignOut}
-          disabled={isSigningOut}
-        >
-          {isSigningOut ? "SIGNING OUT..." : "SIGN OUT"}
-          <span aria-hidden="true">{isSigningOut ? "…" : "↗"}</span>
-        </button>
       </div>
     </AuthLayout>
   );
@@ -1110,7 +1612,7 @@ function AppRouter() {
         path="/app"
         element={
           <ProtectedRoute>
-            <AccountPlaceholder />
+            <JobSeekerProfilePage />
           </ProtectedRoute>
         }
       />
