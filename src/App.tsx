@@ -13,6 +13,9 @@ import {
   SlidersHorizontal,
   Sun,
   X,
+  CircleUserRound,
+  LogIn,
+  LogOut,
 } from "lucide-react";
 
 import type {
@@ -30,7 +33,10 @@ import {
 
 import "./App.css";
 
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+
+import type { User } from "@supabase/supabase-js";
+import { supabase } from "./lib/supabase";
 
 type SortOption =
   | "newest"
@@ -38,6 +44,8 @@ type SortOption =
   | "verified"
   | "company"
   | "title";
+
+type AccountType = "job_seeker" | "employer";
 
 const workplaceFilters: { value: WorkplaceType; label: string }[] = [
   { value: "remote", label: "Remote" },
@@ -228,16 +236,234 @@ function compareDates(
     : timestampB - timestampA;
 }
 
+function AccountMenu() {
+  const navigate = useNavigate();
+
+  const [user, setUser] = useState<User | null>(null);
+  const [accountType, setAccountType] = useState<AccountType | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [accountTypeError, setAccountTypeError] = useState("");
+  const [signOutError, setSignOutError] = useState("");
+
+  // Keep the signed-in state synchronized with Supabase.
+  useEffect(() => {
+    let active = true;
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+
+      if (!error) {
+        setUser(data.session?.user ?? null);
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user ?? null);
+      setAccountType(null);
+      setAccountTypeError("");
+      setMenuOpen(false);
+      setSignOutError("");
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Read the immutable account type from the user's profile.
+  useEffect(() => {
+    let active = true;
+
+    setAccountType(null);
+    setAccountTypeError("");
+
+    if (!user) {
+      return () => {
+        active = false;
+      };
+    }
+
+    async function loadAccountType() {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("account_type")
+        .eq("id", user!.id)
+        .maybeSingle();
+
+      if (!active) return;
+
+      if (error) {
+        setAccountTypeError(
+          "We couldn't load your account details. Please try again."
+        );
+        return;
+      }
+
+      if (
+        data?.account_type === "job_seeker" ||
+        data?.account_type === "employer"
+      ) {
+        setAccountType(data.account_type);
+        return;
+      }
+
+      setAccountTypeError(
+        "Your account type couldn't be verified. Please contact support."
+      );
+    }
+
+    void loadAccountType();
+
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  // Close the dropdown when Escape is pressed.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+
+    window.addEventListener("keydown", handleEscape);
+
+    return () => {
+      window.removeEventListener("keydown", handleEscape);
+    };
+  }, [menuOpen]);
+
+  async function handleSignOut() {
+    setSignOutError("");
+
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      setSignOutError("We couldn't sign you out. Please try again.");
+      return;
+    }
+
+    setMenuOpen(false);
+    navigate("/");
+  }
+
+  // Signed-out state: show a login icon.
+  if (!user) {
+    return (
+      <Link
+        className="icon-button account-icon-button"
+        to="/login"
+        aria-label="Log in"
+        title="Log in"
+      >
+        <LogIn size={19} />
+      </Link>
+    );
+  }
+
+  // Signed-in state: show a profile icon and account menu.
+  return (
+    <div className="account-menu-wrap">
+      <button
+        className={`icon-button account-icon-button ${
+          menuOpen ? "account-menu-active" : ""
+        }`}
+        type="button"
+        aria-label="Open account menu"
+        aria-expanded={menuOpen}
+        aria-haspopup="menu"
+        onClick={() => setMenuOpen((current) => !current)}
+      >
+        <CircleUserRound size={20} />
+      </button>
+
+      {menuOpen && (
+        <div className="account-menu" role="menu">
+          <div className="account-menu-header">
+            <span className="account-menu-label">SIGNED IN AS</span>
+            <span className="account-menu-email">
+              {user.email || "Email unavailable"}
+            </span>
+          </div>
+
+          <div className="account-menu-divider" />
+
+          {accountType === "job_seeker" && (
+            <Link
+              className="account-menu-link"
+              to="/app"
+              role="menuitem"
+              onClick={() => setMenuOpen(false)}
+            >
+              <CircleUserRound size={17} />
+              Job seeker profile
+            </Link>
+          )}
+
+          {accountType === "employer" && (
+            <Link
+              className="account-menu-link"
+              to="/employer"
+              role="menuitem"
+              onClick={() => setMenuOpen(false)}
+            >
+              <BriefcaseBusiness size={17} />
+              Employer dashboard
+            </Link>
+          )}
+
+          {!accountType && !accountTypeError && (
+            <div className="account-menu-link" aria-live="polite">
+              Loading account details...
+            </div>
+          )}
+
+          {accountTypeError && (
+            <p className="account-menu-error" role="alert">
+              {accountTypeError}
+            </p>
+          )}
+
+          <div className="account-menu-divider" />
+
+          <button
+            className="account-menu-link account-signout"
+            type="button"
+            role="menuitem"
+            onClick={handleSignOut}
+          >
+            <LogOut size={17} />
+            Sign out
+          </button>
+
+          {signOutError && (
+            <p className="account-menu-error" role="alert">
+              {signOutError}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function App() {
   const [theme, setTheme] = useState<"light" | "dark">(() => {
-  try {
-    return window.localStorage.getItem("muvfwd-theme") === "dark"
-      ? "dark"
-      : "light";
-  } catch {
-    return "light";
-  }
-});
+    try {
+      return window.localStorage.getItem("muvfwd-theme") === "dark"
+        ? "dark"
+        : "light";
+    } catch {
+      return "light";
+    }
+  });
+
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
 
@@ -494,6 +720,10 @@ function App() {
         </nav>
 
         <div className="header-actions">
+          <Link className="header-cta" to="/signup/employer">
+            POST A JOB <ArrowUpRight size={15} />
+          </Link>
+
           <button
             className="theme-toggle icon-button"
             type="button"
@@ -511,9 +741,7 @@ function App() {
             )}
           </button>
 
-          <Link className="header-cta" to="/signup/employer">
-  POST A JOB <ArrowUpRight size={15} />
-</Link>
+          <AccountMenu />
         </div>
       </header>
 
@@ -876,7 +1104,7 @@ function App() {
                         </span>
                       </div>
 
-                                            <span
+                      <span
                         className={`department-tag freshness-tag freshness-${freshness.status}`}
                       >
                         {freshness.label}

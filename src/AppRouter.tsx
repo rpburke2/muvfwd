@@ -19,8 +19,10 @@ import {
   EmployerCompanySetupPage,
   EmployerDashboardPage,
 } from "./EmployerOnboarding";
+import AdminDashboard from "./AdminDashboard";
 
 type Theme = "light" | "dark";
+type AccountType = "job_seeker" | "employer";
 
 type ProfileData = {
   first_name: string;
@@ -143,12 +145,13 @@ function AuthLayout({
   );
 }
 
+
 function SignupPage() {
   return (
     <AuthLayout
       eyebrow="GET STARTED"
       title="What's your next move?"
-      description="Let's get you set up. Choose how you plan to use MuvFwd. You can add the other experience to your account later."
+      description="Choose the type of account you want to create. Job seeker and employer accounts are separate."
     >
       <div className="account-choice-grid">
         <Link to="/signup/job-seeker" className="account-choice-card seeker-card">
@@ -208,6 +211,7 @@ function SignupPage() {
   );
 }
 
+
 function JobSeekerSignupPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -259,9 +263,10 @@ function JobSeekerSignupPage() {
         options: {
           emailRedirectTo: `${window.location.origin}/auth/callback`,
           data: {
-            first_name: firstName,
-            last_name: lastName,
-          },
+  first_name: firstName,
+  last_name: lastName,
+  account_type: "job_seeker",
+},
         },
       });
 
@@ -462,6 +467,7 @@ function JobSeekerSignupPage() {
 }
 
 
+
 function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -503,40 +509,56 @@ function LoginPage() {
         return;
       }
 
-      // Check whether this account belongs to an employer organization.
-      const { data: memberships, error: membershipError } =
-        await supabase
-          .from("company_members")
-          .select("company_id")
-          .eq("user_id", signInData.user.id)
-          .limit(1);
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("account_type")
+        .eq("id", signInData.user.id)
+        .single();
 
-      if (membershipError) {
-        console.error("Workspace lookup failed:", membershipError);
+      if (
+        profileError ||
+        !profile ||
+        (profile.account_type !== "job_seeker" &&
+          profile.account_type !== "employer")
+      ) {
+        console.error("Account type lookup failed:", profileError);
 
         await supabase.auth.signOut();
 
         setErrorMessage(
-          "Your account was authenticated, but we couldn't determine your workspace. Please try signing in again.",
+          "We couldn't verify your account type. Please try again or contact support if the problem continues.",
         );
         return;
       }
 
-      // Preserve an explicitly requested protected workspace.
+      const accountType = profile.account_type as AccountType;
+
+      // Platform administration is independently authorized by AdminDashboard.
+      if (requestedPath === "/admin") {
+        navigate("/admin", { replace: true });
+        return;
+      }
+
+      // Only honor requested destinations that belong to this account type.
       if (
-        requestedPath === "/employer" ||
-        requestedPath === "/app" ||
-        requestedPath === "/signup/employer/company"
+        accountType === "employer" &&
+        (requestedPath === "/employer" ||
+          requestedPath === "/signup/employer/company")
       ) {
         navigate(requestedPath, { replace: true });
         return;
       }
 
-      // Otherwise, employer membership takes priority.
-      const destination =
-        memberships && memberships.length > 0 ? "/employer" : "/app";
+      if (accountType === "job_seeker" && requestedPath === "/app") {
+        navigate("/app", { replace: true });
+        return;
+      }
 
-      navigate(destination, { replace: true });
+      // Otherwise, send the user to their account's home.
+      navigate(
+        accountType === "employer" ? "/employer" : "/app",
+        { replace: true },
+      );
     } catch (error) {
       console.error("Login failed:", error);
 
@@ -1004,10 +1026,21 @@ function AuthCallbackPage() {
   );
 }
 
-function ProtectedRoute({ children }: { children: ReactNode }) {
-  const [isChecking, setIsChecking] = useState(true);
+
+function ProtectedRoute({
+  children,
+  allowedAccountTypes,
+}: {
+  children: ReactNode;
+  allowedAccountTypes?: AccountType[];
+}) {
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [hasSession, setHasSession] = useState(false);
-  const location = useLocation();
+  const [userId, setUserId] = useState<string | null>(null);
+
+  const [isCheckingProfile, setIsCheckingProfile] = useState(true);
+  const [accountType, setAccountType] = useState<AccountType | null>(null);
+  const [profileError, setProfileError] = useState(false);
 
   useEffect(() => {
     let isActive = true;
@@ -1015,21 +1048,23 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (isActive) {
-        setHasSession(Boolean(session));
-        setIsChecking(false);
-      }
+      if (!isActive) return;
+
+      setHasSession(Boolean(session));
+      setUserId(session?.user.id ?? null);
+      setIsCheckingAuth(false);
     });
 
     async function checkSession() {
       const { data, error } = await supabase.auth.getSession();
 
-      if (!isActive) {
-        return;
-      }
+      if (!isActive) return;
 
-      setHasSession(!error && Boolean(data.session));
-      setIsChecking(false);
+      const session = !error ? data.session : null;
+
+      setHasSession(Boolean(session));
+      setUserId(session?.user.id ?? null);
+      setIsCheckingAuth(false);
     }
 
     checkSession();
@@ -1040,7 +1075,55 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  if (isChecking) {
+  useEffect(() => {
+    let isActive = true;
+
+    async function loadAccountType() {
+      if (isCheckingAuth) return;
+
+      if (!hasSession || !userId) {
+        setAccountType(null);
+        setProfileError(false);
+        setIsCheckingProfile(false);
+        return;
+      }
+
+      setIsCheckingProfile(true);
+      setProfileError(false);
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("account_type")
+        .eq("id", userId)
+        .single();
+
+      if (!isActive) return;
+
+      if (
+        error ||
+        !data ||
+        (data.account_type !== "job_seeker" &&
+          data.account_type !== "employer")
+      ) {
+        console.error("Protected route account lookup failed:", error);
+        setAccountType(null);
+        setProfileError(true);
+      } else {
+        setAccountType(data.account_type as AccountType);
+        setProfileError(false);
+      }
+
+      setIsCheckingProfile(false);
+    }
+
+    loadAccountType();
+
+    return () => {
+      isActive = false;
+    };
+  }, [isCheckingAuth, hasSession, userId]);
+
+  if (isCheckingAuth || (hasSession && isCheckingProfile)) {
     return (
       <AuthLayout
         eyebrow="YOUR ACCOUNT"
@@ -1059,7 +1142,39 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
       <Navigate
         to="/login"
         replace
-        state={{ from: location.pathname }}
+        state={{ from: window.location.pathname }}
+      />
+    );
+  }
+
+  if (profileError || !accountType) {
+    return (
+      <AuthLayout
+        eyebrow="ACCOUNT VERIFICATION"
+        title="We couldn't verify your account."
+        description="Your sign-in is valid, but we couldn't retrieve your account type."
+      >
+        <div className="auth-placeholder-panel">
+          <p>
+            Please try signing out and signing in again. If the problem
+            continues, contact support.
+          </p>
+          <Link to="/login" className="auth-secondary-link">
+            Return to sign in →
+          </Link>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  if (
+    allowedAccountTypes &&
+    !allowedAccountTypes.includes(accountType)
+  ) {
+    return (
+      <Navigate
+        to={accountType === "employer" ? "/employer" : "/app"}
+        replace
       />
     );
   }
@@ -1611,22 +1726,22 @@ function AppRouter() {
       />
 
       <Route
-        path="/signup/employer/company"
-        element={
-          <ProtectedRoute>
-            <EmployerCompanySetupPage />
-          </ProtectedRoute>
-        }
-      />
+  path="/signup/employer/company"
+  element={
+    <ProtectedRoute allowedAccountTypes={["employer"]}>
+      <EmployerCompanySetupPage />
+    </ProtectedRoute>
+  }
+/>
 
       <Route
-        path="/employer"
-        element={
-          <ProtectedRoute>
-            <EmployerDashboardPage />
-          </ProtectedRoute>
-        }
-      />
+  path="/employer"
+  element={
+    <ProtectedRoute allowedAccountTypes={["employer"]}>
+      <EmployerDashboardPage />
+    </ProtectedRoute>
+  }
+/>
 
       <Route path="/login" element={<LoginPage />} />
 
@@ -1638,13 +1753,22 @@ function AppRouter() {
       />
 
       <Route
-        path="/app"
-        element={
-          <ProtectedRoute>
-            <JobSeekerProfilePage />
-          </ProtectedRoute>
-        }
-      />
+  path="/app"
+  element={
+    <ProtectedRoute allowedAccountTypes={["job_seeker"]}>
+      <JobSeekerProfilePage />
+    </ProtectedRoute>
+  }
+/>
+
+      <Route
+  path="/admin"
+  element={
+    <ProtectedRoute>
+      <AdminDashboard />
+    </ProtectedRoute>
+  }
+/>
 
       <Route
         path="*"

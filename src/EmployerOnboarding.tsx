@@ -32,7 +32,8 @@ type VerificationStatus =
   | "pending"
   | "in_review"
   | "approved"
-  | "rejected";
+  | "rejected"
+  | "needs_info";
 
 type VerificationRecord = {
   id: string;
@@ -83,6 +84,7 @@ const VERIFICATION_LABELS: Record<VerificationStatus, string> = {
   in_review: "In review",
   approved: "Approved",
   rejected: "Changes requested",
+  needs_info: "Additional information requested",
 };
 
 const VERIFICATION_DESCRIPTIONS: Record<VerificationStatus, string> = {
@@ -96,6 +98,8 @@ const VERIFICATION_DESCRIPTIONS: Record<VerificationStatus, string> = {
     "Your company has passed verification. Employer posting access can be enabled when the posting feature is available.",
   rejected:
     "The MuvFwd team has reviewed your submission and requested changes. Review the notes below before resubmitting.",
+  needs_info:
+    "The MuvFwd team needs additional information before completing verification. Review the notes below and resubmit when ready.",
 };
 
 function getSavedTheme(): Theme {
@@ -236,6 +240,7 @@ function getHistoryLabel(eventType: string) {
     review_started: "Review started",
     approved: "Company approved",
     rejected: "Changes requested",
+    information_requested: "Additional information requested",
   };
 
   return labels[eventType] ?? "Verification updated";
@@ -294,9 +299,10 @@ export function EmployerSignupPage() {
         options: {
           emailRedirectTo: `${window.location.origin}/signup/employer/company`,
           data: {
-            first_name: firstName,
-            last_name: lastName,
-          },
+  first_name: firstName.trim(),
+  last_name: lastName.trim(),
+  account_type: "employer",
+},
         },
       });
 
@@ -963,13 +969,14 @@ export function EmployerDashboardPage() {
   }
 
   const canSubmitVerification =
-    (role === "owner" || role === "admin") &&
-    (verification?.status === "draft" ||
-      verification?.status === "rejected") &&
-    company?.status !== "suspended" &&
-    company?.status !== "approved";
+  (role === "owner" || role === "admin") &&
+  (verification?.status === "draft" ||
+    verification?.status === "rejected" ||
+    verification?.status === "needs_info") &&
+  company?.status !== "suspended" &&
+  company?.status !== "approved";
 
-  const verificationStatus = verification?.status ?? "draft";
+const verificationStatus = verification?.status ?? "draft";
 
   return (
     <EmployerLayout
