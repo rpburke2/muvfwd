@@ -7,7 +7,7 @@ export type JobLifecycleStatus =
   | "retired";
 
 export interface JobLifecycleRecord {
-  // Stable identity across refreshes.
+  /** Stable identity across ingestion refreshes. */
   jobKey: string;
 
   source: JobSource;
@@ -16,27 +16,42 @@ export interface JobLifecycleRecord {
 
   status: JobLifecycleStatus;
 
-  // Original discovery date.
+  /** Original discovery timestamp; never reset on reactivation. */
   firstSeenAt: string;
 
-  // Most recent successful observation.
+  /** Most recent successful observation from the source. */
   lastSeenAt: string;
 
-  // Consecutive successful source refreshes
-  // in which this listing was absent.
+  /**
+   * Number of consecutive successful refreshes of this board
+   * in which this listing was absent.
+   *
+   * Failed board refreshes must not increment this value.
+   */
   consecutiveMisses: number;
 
+  /** First successful refresh at which the listing was absent. */
   firstMissingAt?: string;
+
+  /** Most recent successful refresh at which the listing was absent. */
   lastMissingAt?: string;
+
+  /** Timestamp at which the retirement policy was satisfied. */
   retiredAt?: string;
 
-  // Retain the last known listing for recovery
-  // and historical reference.
+  /**
+   * Last known validated listing.
+   * Retained for recovery and historical reference.
+   */
   lastKnownJob: Job;
 }
 
 export interface JobLifecycleState {
+  /** Increment only when a deliberate lifecycle schema migration occurs. */
   version: 1;
+
+  /** Timestamp of the most recent successful lifecycle reconciliation. */
   updatedAt: string;
+
   records: JobLifecycleRecord[];
 }

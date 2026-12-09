@@ -15,10 +15,188 @@ export interface SuccessfulBoard {
   source: Job["source"];
 }
 
+function parseTimestamp(value: string, field: string): number {
+  const timestamp = Date.parse(value);
+
+  if (!Number.isFinite(timestamp)) {
+    throw new Error(`Invalid lifecycle timestamp: ${field}.`);
+  }
+
+  return timestamp;
+}
+
+function assertTimestampOrder(
+  earlier: string,
+  later: string,
+  description: string,
+): void {
+  if (
+    parseTimestamp(earlier, description) >
+    parseTimestamp(later, description)
+  ) {
+    throw new Error(
+      `Lifecycle timestamp order is invalid: ${description}.`,
+    );
+  }
+}
+
+function daysBetween(start: string, end: string): number {
+  const startTime = parseTimestamp(start, "start");
+  const endTime = parseTimestamp(end, "end");
+
+  return Math.floor(
+    (endTime - startTime) / (1000 * 60 * 60 * 24),
+  );
+}
+
+function validateExistingRecord(
+  record: JobLifecycleRecord,
+  verifiedAt: string,
+): void {
+  if (
+    !record.jobKey ||
+    !record.sourceBoardId ||
+    !record.externalId ||
+    !Number.isInteger(record.consecutiveMisses) ||
+    record.consecutiveMisses < 0
+  ) {
+    throw new Error(
+      `Invalid lifecycle record: ${record.jobKey || "unknown identity"}.`,
+    );
+  }
+
+  if (
+    record.jobKey !== createJobKey(record.lastKnownJob) ||
+    record.source !== record.lastKnownJob.source ||
+    record.sourceBoardId !== record.lastKnownJob.sourceBoardId ||
+    record.externalId !== record.lastKnownJob.externalId
+  ) {
+    throw new Error(
+      `Inconsistent lifecycle identity: ${record.jobKey}.`,
+    );
+  }
+
+  assertTimestampOrder(
+    record.firstSeenAt,
+    record.lastSeenAt,
+    `${record.jobKey}: firstSeenAt and lastSeenAt`,
+  );
+
+  assertTimestampOrder(
+    record.lastSeenAt,
+    verifiedAt,
+    `${record.jobKey}: lastSeenAt and current refresh`,
+  );
+
+  if (
+    record.lastKnownJob.firstSeenAt !== record.firstSeenAt
+  ) {
+    throw new Error(
+      `Original discovery timestamp mismatch: ${record.jobKey}.`,
+    );
+  }
+
+  if (record.status === "active") {
+    if (
+      record.consecutiveMisses !== 0 ||
+      record.firstMissingAt !== undefined ||
+      record.lastMissingAt !== undefined ||
+      record.retiredAt !== undefined
+    ) {
+      throw new Error(
+        `Active lifecycle record contains missing or retirement state: ${record.jobKey}.`,
+      );
+    }
+
+    return;
+  }
+
+  if (
+    record.consecutiveMisses < 1 ||
+    !record.firstMissingAt ||
+    !record.lastMissingAt
+  ) {
+    throw new Error(
+      `Missing lifecycle record has incomplete absence history: ${record.jobKey}.`,
+    );
+  }
+
+  assertTimestampOrder(
+    record.lastSeenAt,
+    record.firstMissingAt,
+    `${record.jobKey}: lastSeenAt and firstMissingAt`,
+  );
+
+  assertTimestampOrder(
+    record.firstMissingAt,
+    record.lastMissingAt,
+    `${record.jobKey}: firstMissingAt and lastMissingAt`,
+  );
+
+  assertTimestampOrder(
+    record.lastMissingAt,
+    verifiedAt,
+    `${record.jobKey}: lastMissingAt and current refresh`,
+  );
+
+  const gracePeriodElapsed =
+    daysBetween(record.firstMissingAt, verifiedAt) >=
+    LIFECYCLE_POLICY.retirementGracePeriodDays;
+
+  const retirementThresholdReached =
+    record.consecutiveMisses >=
+    LIFECYCLE_POLICY.missesBeforeRetirement;
+
+  if (record.status === "missing") {
+    if (record.retiredAt !== undefined) {
+      throw new Error(
+        `Missing lifecycle record contains a retirement timestamp: ${record.jobKey}.`,
+      );
+    }
+
+    // A missing record may legitimately have reached both retirement
+    // conditions between successful refreshes. Do not reject it here.
+    // The next successful observation will determine whether it should
+    // be retired or reactivated.
+    return;
+  }
+
+  if (record.status === "retired") {
+    if (
+      !record.retiredAt ||
+      !retirementThresholdReached ||
+      !gracePeriodElapsed
+    ) {
+      throw new Error(
+        `Retired lifecycle record does not satisfy retirement policy: ${record.jobKey}.`,
+      );
+    }
+
+    assertTimestampOrder(
+      record.firstMissingAt,
+      record.retiredAt,
+      `${record.jobKey}: firstMissingAt and retiredAt`,
+    );
+
+    assertTimestampOrder(
+      record.retiredAt,
+      verifiedAt,
+      `${record.jobKey}: retiredAt and current refresh`,
+    );
+
+    return;
+  }
+
+  throw new Error(
+    `Unknown lifecycle status: ${String(record.status)}.`,
+  );
+}
+
 export function createJobKey(job: Job): string {
   if (
     !job.sourceBoardId ||
     !job.sourceBoardId.trim() ||
+    !job.externalId ||
     !job.externalId.trim()
   ) {
     throw new Error(
@@ -29,23 +207,18 @@ export function createJobKey(job: Job): string {
   return `${job.source}:${job.sourceBoardId}:${job.externalId}`;
 }
 
-function daysBetween(start: string, end: string): number {
-  const startTime = Date.parse(start);
-  const endTime = Date.parse(end);
-
-  if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
-    return 0;
-  }
-
-  return Math.floor(
-    (endTime - startTime) / (1000 * 60 * 60 * 24),
-  );
-}
-
 function createLifecycleRecord(
   job: Job,
   lastSeenAt: string,
 ): JobLifecycleRecord {
+  parseTimestamp(job.firstSeenAt, "job.firstSeenAt");
+
+  assertTimestampOrder(
+    job.firstSeenAt,
+    lastSeenAt,
+    `${createJobKey(job)}: firstSeenAt and lastSeenAt`,
+  );
+
   return {
     jobKey: createJobKey(job),
     source: job.source,
@@ -63,6 +236,8 @@ export function createInitialJobLifecycleState(
   jobs: Job[],
   updatedAt: string,
 ): JobLifecycleState {
+  parseTimestamp(updatedAt, "updatedAt");
+
   const records = new Map<string, JobLifecycleRecord>();
 
   for (const job of jobs) {
@@ -93,12 +268,39 @@ export function reconcileJobLifecycle(
   successfulBoards: SuccessfulBoard[],
   verifiedAt: string,
 ): JobLifecycleState {
+  const verifiedTime = parseTimestamp(
+    verifiedAt,
+    "verifiedAt",
+  );
+
+  const previousUpdatedTime = parseTimestamp(
+    previousState.updatedAt,
+    "previousState.updatedAt",
+  );
+
+  if (verifiedTime < previousUpdatedTime) {
+    throw new Error(
+      "Lifecycle refresh timestamp is older than the previous state. " +
+      "Reconciliation was stopped to prevent timestamp regression.",
+    );
+  }
+
   const boardsById = new Map(
-    successfulBoards.map((board) => [board.id, board]),
+    successfulBoards.map((board) => {
+      if (!board.id || !board.id.trim()) {
+        throw new Error(
+          "A successful board is missing its identity.",
+        );
+      }
+
+      return [board.id, board];
+    }),
   );
 
   if (boardsById.size !== successfulBoards.length) {
-    throw new Error("Duplicate successful board IDs supplied to lifecycle reconciliation.");
+    throw new Error(
+      "Duplicate successful board IDs supplied to lifecycle reconciliation.",
+    );
   }
 
   const fetchedJobs = new Map<string, Job>();
@@ -131,6 +333,14 @@ export function reconcileJobLifecycle(
       throw new Error(`Duplicate lifecycle job key: ${key}`);
     }
 
+    parseTimestamp(job.firstSeenAt, `${key}: firstSeenAt`);
+
+    assertTimestampOrder(
+      job.firstSeenAt,
+      verifiedAt,
+      `${key}: firstSeenAt and verifiedAt`,
+    );
+
     fetchedJobs.set(key, job);
   }
 
@@ -143,16 +353,7 @@ export function reconcileJobLifecycle(
       );
     }
 
-    if (
-      record.jobKey !== createJobKey(record.lastKnownJob) ||
-      record.source !== record.lastKnownJob.source ||
-      record.sourceBoardId !== record.lastKnownJob.sourceBoardId ||
-      record.externalId !== record.lastKnownJob.externalId
-    ) {
-      throw new Error(
-        `Inconsistent lifecycle identity: ${record.jobKey}`,
-      );
-    }
+    validateExistingRecord(record, verifiedAt);
 
     records.set(record.jobKey, record);
   }
@@ -160,6 +361,7 @@ export function reconcileJobLifecycle(
   for (const [jobKey, record] of records) {
     const board = boardsById.get(record.sourceBoardId);
 
+    // An unsuccessful board must not accumulate missing observations.
     if (!board) {
       continue;
     }
@@ -173,6 +375,11 @@ export function reconcileJobLifecycle(
     const currentJob = fetchedJobs.get(jobKey);
 
     if (currentJob) {
+      const reactivatedJob: Job = {
+        ...currentJob,
+        firstSeenAt: record.firstSeenAt,
+      };
+
       records.set(jobKey, {
         ...record,
         status: "active",
@@ -181,7 +388,7 @@ export function reconcileJobLifecycle(
         firstMissingAt: undefined,
         lastMissingAt: undefined,
         retiredAt: undefined,
-        lastKnownJob: currentJob,
+        lastKnownJob: reactivatedJob,
       });
 
       fetchedJobs.delete(jobKey);
@@ -189,14 +396,16 @@ export function reconcileJobLifecycle(
     }
 
     const consecutiveMisses = record.consecutiveMisses + 1;
-    const firstMissingAt = record.firstMissingAt ?? verifiedAt;
+    const firstMissingAt =
+      record.firstMissingAt ?? verifiedAt;
 
     const gracePeriodElapsed =
       daysBetween(firstMissingAt, verifiedAt) >=
       LIFECYCLE_POLICY.retirementGracePeriodDays;
 
     const shouldRetire =
-      consecutiveMisses >= LIFECYCLE_POLICY.missesBeforeRetirement &&
+      consecutiveMisses >=
+        LIFECYCLE_POLICY.missesBeforeRetirement &&
       gracePeriodElapsed;
 
     records.set(jobKey, {

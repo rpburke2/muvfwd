@@ -1,12 +1,14 @@
 
 import {
+  copyFile,
   mkdir,
   readFile,
   rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import type { Job } from "../types/job.js";
 import type {
@@ -40,13 +42,28 @@ interface SourceResult {
   source: Job["source"];
   jobs: Job[];
   updated: boolean;
+  retrieved: number;
+  accepted: number;
+  rejected: number;
+  duplicates: number;
+  added: number;
+  changed: number;
+  retained: number;
   error?: string;
 }
 
 interface PendingFile {
   filePath: string;
   temporaryFile: string;
+  backupFile: string;
   data: unknown;
+  hadOriginal: boolean;
+  installed: boolean;
+}
+
+interface LifecycleTransitions {
+  newlyMissing: number;
+  newlyRetired: number;
 }
 
 const OUTPUT_DIRECTORY = resolve("output");
@@ -266,13 +283,6 @@ function validateLifecycleRecord(
   }
 
   if (
-    value.status === "retired" &&
-    !isValidDateString(value.retiredAt)
-  ) {
-    return false;
-  }
-
-  if (
     value.firstMissingAt !== undefined &&
     !isValidDateString(value.firstMissingAt)
   ) {
@@ -288,6 +298,13 @@ function validateLifecycleRecord(
 
   if (
     value.retiredAt !== undefined &&
+    !isValidDateString(value.retiredAt)
+  ) {
+    return false;
+  }
+
+  if (
+    value.status === "retired" &&
     !isValidDateString(value.retiredAt)
   ) {
     return false;
@@ -354,7 +371,6 @@ async function readLifecycleState(): Promise<
   );
 
   const records: JobLifecycleRecord[] = [];
-
   const seenKeys = new Set<string>();
 
   for (const value of data.records) {
@@ -430,6 +446,25 @@ function validateFeedSize(
   }
 }
 
+function comparableJob(job: Job): Record<string, unknown> {
+  const {
+    lastVerifiedAt: _lastVerifiedAt,
+    ...meaningfulFields
+  } = job;
+
+  return meaningfulFields;
+}
+
+function hasMeaningfulChanges(
+  previous: Job,
+  current: Job,
+): boolean {
+  return !isDeepStrictEqual(
+    comparableJob(previous),
+    comparableJob(current),
+  );
+}
+
 async function processSource(
   config: SourceConfig,
   previousFeedJobs: Job[],
@@ -437,26 +472,56 @@ async function processSource(
 ): Promise<SourceResult> {
   console.log(`\nFetching ${config.name} (${config.id})...`);
 
+  const baseResult: SourceResult = {
+    boardId: config.id,
+    name: config.name,
+    source: config.source,
+    jobs: previousFeedJobs,
+    updated: false,
+    retrieved: 0,
+    accepted: 0,
+    rejected: 0,
+    duplicates: 0,
+    added: 0,
+    changed: 0,
+    retained: 0,
+  };
+
   try {
     const fetchedJobs = await config.fetchJobs();
+
+    if (!Array.isArray(fetchedJobs)) {
+      throw new Error(
+        "Connector returned an invalid response instead of a job array.",
+      );
+    }
+
+    baseResult.retrieved = fetchedJobs.length;
 
     console.log(`  Retrieved: ${fetchedJobs.length}`);
 
     for (const job of fetchedJobs) {
+      if (!isRecord(job)) {
+        throw new Error(
+          "Connector returned a listing that is not an object.",
+        );
+      }
+
       if (job.source !== config.source) {
         throw new Error(
-          `Unexpected source for ${job.company} - ${job.title}. ` +
-          `Expected ${config.source}, received ${job.source}.`,
+          `Unexpected source for ${String(job.company)} - ${String(job.title)}. ` +
+          `Expected ${config.source}, received ${String(job.source)}.`,
         );
       }
 
       if (
         job.sourceBoardId &&
+        typeof job.sourceBoardId === "string" &&
         job.sourceBoardId.trim() !== "" &&
         job.sourceBoardId !== config.id
       ) {
         throw new Error(
-          `Unexpected board identity for ${job.company} - ${job.title}. ` +
+          `Unexpected board identity for ${String(job.company)} - ${String(job.title)}. ` +
           `Expected ${config.id}, received ${job.sourceBoardId}.`,
         );
       }
@@ -468,6 +533,10 @@ async function processSource(
     }));
 
     const qualityReport = checkJobQuality(boardJobs);
+
+    baseResult.accepted = qualityReport.accepted.length;
+    baseResult.rejected = qualityReport.rejected.length;
+    baseResult.duplicates = qualityReport.duplicates.length;
 
     console.log(`  Accepted: ${qualityReport.accepted.length}`);
     console.log(`  Rejected: ${qualityReport.rejected.length}`);
@@ -531,16 +600,30 @@ async function processSource(
       );
     }
 
-    console.log(`  Validated: ${finalReport.accepted.length}`);
+    const finalJobs = finalReport.accepted;
+
+    for (const job of finalJobs) {
+      const previous = historicalByKey.get(createJobKey(job));
+
+      if (!previous) {
+        baseResult.added += 1;
+      } else if (hasMeaningfulChanges(previous, job)) {
+        baseResult.changed += 1;
+      } else {
+        baseResult.retained += 1;
+      }
+    }
+
+    baseResult.jobs = finalJobs;
+    baseResult.updated = true;
+
+    console.log(`  Validated: ${finalJobs.length}`);
+    console.log(`  Added: ${baseResult.added}`);
+    console.log(`  Updated: ${baseResult.changed}`);
+    console.log(`  Unchanged: ${baseResult.retained}`);
     console.log("  Source status: successful");
 
-    return {
-      boardId: config.id,
-      name: config.name,
-      source: config.source,
-      jobs: finalReport.accepted,
-      updated: true,
-    };
+    return baseResult;
   } catch (error: unknown) {
     const message = error instanceof Error
       ? error.message
@@ -554,9 +637,7 @@ async function processSource(
     );
 
     return {
-      boardId: config.id,
-      name: config.name,
-      source: config.source,
+      ...baseResult,
       jobs: previousFeedJobs,
       updated: false,
       error: message,
@@ -564,52 +645,225 @@ async function processSource(
   }
 }
 
+async function cleanupTemporaryFiles(
+  files: PendingFile[],
+  preservedBackupFiles: Set<string> = new Set(),
+): Promise<void> {
+  for (const file of files) {
+    try {
+      await unlink(file.temporaryFile);
+    } catch {
+      // Temporary-file cleanup must not hide the original error.
+    }
+
+    if (preservedBackupFiles.has(file.backupFile)) {
+      continue;
+    }
+
+    try {
+      await unlink(file.backupFile);
+    } catch {
+      // Missing backups are expected after successful restoration.
+    }
+  }
+}
+
 async function writeJsonFilesAtomically(
   files: PendingFile[],
 ): Promise<void> {
-  const stagedFiles: PendingFile[] = [];
+  const seenPaths = new Set<string>();
+
+  for (const file of files) {
+    if (seenPaths.has(file.filePath)) {
+      throw new Error(
+        `Duplicate output path in ingestion transaction: ${file.filePath}`,
+      );
+    }
+
+    seenPaths.add(file.filePath);
+  }
 
   try {
+    // Stage every output before touching an existing file.
     for (const file of files) {
+      await mkdir(dirname(file.filePath), {
+        recursive: true,
+      });
+
       await writeFile(
         file.temporaryFile,
         JSON.stringify(file.data, null, 2),
-        "utf-8",
+        {
+          encoding: "utf-8",
+          flag: "wx",
+        },
       );
-
-      stagedFiles.push(file);
     }
-  } catch (error: unknown) {
-    await Promise.all(
-      stagedFiles.map(async (file) => {
-        try {
-          await unlink(file.temporaryFile);
-        } catch {
-          // Preserve the original staging error.
+
+    // Back up every existing output before committing any replacement.
+    for (const file of files) {
+      try {
+        await copyFile(file.filePath, file.backupFile);
+        file.hadOriginal = true;
+      } catch (error: unknown) {
+        if (!isMissingFile(error)) {
+          throw error;
         }
-      }),
-    );
 
-    throw error;
-  }
+        file.hadOriginal = false;
+      }
+    }
 
-  try {
-    for (const file of stagedFiles) {
+    // Replace files one at a time. Roll back installed files on failure.
+    for (const file of files) {
       await rename(file.temporaryFile, file.filePath);
+      file.installed = true;
     }
   } catch (error: unknown) {
-    await Promise.all(
-      stagedFiles.map(async (file) => {
-        try {
-          await unlink(file.temporaryFile);
-        } catch {
-          // Preserve the original rename error.
+    const rollbackErrors: string[] = [];
+    const preservedBackupFiles = new Set<string>();
+
+    for (const file of [...files].reverse()) {
+      if (!file.installed) {
+        continue;
+      }
+
+      try {
+        if (file.hadOriginal) {
+          // Copy instead of moving the backup. If restoration fails,
+          // the original backup remains available for manual recovery.
+          await copyFile(file.backupFile, file.filePath);
+        } else {
+          await unlink(file.filePath);
         }
-      }),
+
+        file.installed = false;
+      } catch (rollbackError: unknown) {
+        if (file.hadOriginal) {
+          preservedBackupFiles.add(file.backupFile);
+        }
+
+        rollbackErrors.push(
+          `${file.filePath}: ${
+            rollbackError instanceof Error
+              ? rollbackError.message
+              : String(rollbackError)
+          }`,
+        );
+      }
+    }
+
+    await cleanupTemporaryFiles(
+      files,
+      preservedBackupFiles,
     );
 
-    throw error;
+    const originalMessage = error instanceof Error
+      ? error.message
+      : String(error);
+
+    if (rollbackErrors.length > 0) {
+      const backupPaths = files
+        .filter((file) => preservedBackupFiles.has(file.backupFile))
+        .map((file) => file.backupFile);
+
+      throw new Error(
+        `Ingestion file transaction failed: ${originalMessage}. ` +
+        `Rollback also encountered errors: ${rollbackErrors.join("; ")}. ` +
+        `Recovery backups were preserved at: ${backupPaths.join(", ")}`,
+      );
+    }
+
+    throw new Error(
+      `Ingestion file transaction failed. Previous installed files were restored. ${originalMessage}`,
+    );
   }
+
+  // All replacements succeeded. Backups are no longer required.
+  await cleanupTemporaryFiles(files);
+}
+
+function buildPendingFile(
+  filePath: string,
+  data: unknown,
+): PendingFile {
+  const suffix = `${process.pid}.${Date.now()}`;
+
+  return {
+    filePath,
+    temporaryFile: `${filePath}.${suffix}.tmp`,
+    backupFile: `${filePath}.${suffix}.bak`,
+    data,
+    hadOriginal: false,
+    installed: false,
+  };
+}
+
+function countBoardStatus(
+  state: JobLifecycleState,
+  boardId: string,
+): {
+  active: number;
+  missing: number;
+  retired: number;
+} {
+  const records = state.records.filter(
+    (record) => record.sourceBoardId === boardId,
+  );
+
+  return {
+    active: records.filter(
+      (record) => record.status === "active",
+    ).length,
+    missing: records.filter(
+      (record) => record.status === "missing",
+    ).length,
+    retired: records.filter(
+      (record) => record.status === "retired",
+    ).length,
+  };
+}
+
+function countLifecycleTransitions(
+  previousState: JobLifecycleState,
+  nextState: JobLifecycleState,
+  boardId: string,
+): LifecycleTransitions {
+  const previousByKey = new Map(
+    previousState.records
+      .filter((record) => record.sourceBoardId === boardId)
+      .map((record) => [record.jobKey, record]),
+  );
+
+  let newlyMissing = 0;
+  let newlyRetired = 0;
+
+  for (const record of nextState.records) {
+    if (record.sourceBoardId !== boardId) {
+      continue;
+    }
+
+    const previous = previousByKey.get(record.jobKey);
+
+    if (
+      record.status === "missing" &&
+      previous?.status !== "missing"
+    ) {
+      newlyMissing += 1;
+    }
+
+    if (
+      record.status === "retired" &&
+      previous?.status !== "retired"
+    ) {
+      newlyRetired += 1;
+    }
+  }
+
+  return {
+    newlyMissing,
+    newlyRetired,
+  };
 }
 
 async function main(): Promise<void> {
@@ -652,6 +906,8 @@ async function main(): Promise<void> {
     );
   }
 
+  const previousLifecycleState = lifecycleState;
+
   const previousFeedJobsByBoard = new Map<string, Job[]>();
   const historicalJobsByBoard = new Map<string, Job[]>();
 
@@ -693,6 +949,13 @@ async function main(): Promise<void> {
       id: result.boardId,
       source: result.source,
     }));
+
+  if (successfulBoards.length === 0) {
+    throw new Error(
+      "Every employer board failed ingestion. " +
+      "No ingestion datasets or lifecycle files were updated.",
+    );
+  }
 
   const successfullyFetchedJobs = results
     .filter((result) => result.updated)
@@ -755,53 +1018,57 @@ async function main(): Promise<void> {
       config.outputFile,
     );
 
-    pendingFiles.push({
-      filePath,
-      temporaryFile: `${filePath}.tmp`,
-      data: boardReport.accepted,
-    });
+    pendingFiles.push(
+      buildPendingFile(filePath, boardReport.accepted),
+    );
   }
 
-  pendingFiles.push({
-    filePath: COMBINED_OUTPUT_FILE,
-    temporaryFile: `${COMBINED_OUTPUT_FILE}.tmp`,
-    data: combinedReport.accepted,
-  });
+  pendingFiles.push(
+    buildPendingFile(
+      COMBINED_OUTPUT_FILE,
+      combinedReport.accepted,
+    ),
+  );
 
-  pendingFiles.push({
-    filePath: LIFECYCLE_FILE,
-    temporaryFile: `${LIFECYCLE_FILE}.tmp`,
-    data: nextLifecycleState,
-  });
+  pendingFiles.push(
+    buildPendingFile(
+      LIFECYCLE_FILE,
+      nextLifecycleState,
+    ),
+  );
 
   await writeJsonFilesAtomically(pendingFiles);
 
   console.log("\n--- INGESTION SUMMARY ---");
 
   for (const result of results) {
-    const boardRecords = nextLifecycleState.records.filter(
-      (record) => record.sourceBoardId === result.boardId,
+    const currentStatus = countBoardStatus(
+      nextLifecycleState,
+      result.boardId,
     );
 
-    const active = boardRecords.filter(
-      (record) => record.status === "active",
-    ).length;
+    const transitions = countLifecycleTransitions(
+      previousLifecycleState,
+      nextLifecycleState,
+      result.boardId,
+    );
 
-    const missing = boardRecords.filter(
-      (record) => record.status === "missing",
-    ).length;
-
-    const retired = boardRecords.filter(
-      (record) => record.status === "retired",
-    ).length;
-
-    console.log(`${result.name} (${result.boardId}):`);
+    console.log(`\n${result.name} (${result.boardId}):`);
     console.log(
       `  Feed: ${result.updated ? "successful" : "FAILED"}`,
     );
-    console.log(
-      `  Lifecycle: ${active} active, ${missing} missing, ${retired} retired`,
-    );
+    console.log(`  Retrieved: ${result.retrieved}`);
+    console.log(`  Accepted: ${result.accepted}`);
+    console.log(`  Rejected: ${result.rejected}`);
+    console.log(`  Duplicates: ${result.duplicates}`);
+    console.log(`  Added: ${result.added}`);
+    console.log(`  Updated: ${result.changed}`);
+    console.log(`  Unchanged: ${result.retained}`);
+    console.log(`  Currently active: ${currentStatus.active}`);
+    console.log(`  Currently missing: ${currentStatus.missing}`);
+    console.log(`  Newly missing: ${transitions.newlyMissing}`);
+    console.log(`  Currently retired: ${currentStatus.retired}`);
+    console.log(`  Newly retired: ${transitions.newlyRetired}`);
 
     if (result.error) {
       console.log(`  Reason: ${result.error}`);
@@ -820,12 +1087,37 @@ async function main(): Promise<void> {
     (record) => record.status === "retired",
   ).length;
 
-  console.log("-------------------------");
-  console.log(`Internal retained jobs: ${combinedReport.accepted.length}`);
+  const addedCount = results.reduce(
+    (total, result) => total + result.added,
+    0,
+  );
+
+  const updatedCount = results.reduce(
+    (total, result) => total + result.changed,
+    0,
+  );
+
+  const retainedCount = results.reduce(
+    (total, result) => total + result.retained,
+    0,
+  );
+
+  const rejectedCount = results.reduce(
+    (total, result) => total + result.rejected,
+    0,
+  );
+
+  console.log("\n--- OVERALL SUMMARY ---");
+  console.log(`Successful boards: ${successfulBoards.length}/${SOURCES.length}`);
+  console.log(`Added jobs: ${addedCount}`);
+  console.log(`Updated jobs: ${updatedCount}`);
+  console.log(`Unchanged jobs: ${retainedCount}`);
+  console.log(`Rejected listings: ${rejectedCount}`);
   console.log(`Active jobs: ${activeCount}`);
   console.log(`Temporarily missing jobs: ${missingCount}`);
   console.log(`Retired jobs: ${retiredCount}`);
   console.log(`Lifecycle records: ${nextLifecycleState.records.length}`);
+  console.log(`Internal retained jobs: ${combinedReport.accepted.length}`);
   console.log(`Lifecycle state: ${LIFECYCLE_FILE}`);
   console.log(`Combined dataset: ${COMBINED_OUTPUT_FILE}`);
 
@@ -836,6 +1128,10 @@ async function main(): Promise<void> {
   if (failedSources.length > 0) {
     console.error(
       `\nIngestion completed with ${failedSources.length} failed board(s).`,
+    );
+
+    console.error(
+      "The public publishing step must not run for this refresh.",
     );
 
     process.exitCode = 1;
