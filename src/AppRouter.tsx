@@ -213,6 +213,8 @@ function SignupPage() {
 
 
 function JobSeekerSignupPage() {
+  const navigate = useNavigate();
+
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [passwordError, setPasswordError] = useState("");
@@ -284,14 +286,18 @@ function JobSeekerSignupPage() {
       form.reset();
 
       if (signupData.session) {
-        setNotice(
-          "Your account has been created and you're signed in. Your profile setup is the next step.",
-        );
-      } else {
-        setNotice(
-          "Your account is almost ready. Check your email for a confirmation link from Supabase. Once you confirm your email, you can return to MuvFwd and sign in.",
-        );
-      }
+  setNotice(
+    "Your account has been created and you're signed in. Your profile setup is the next step.",
+  );
+} else {
+  navigate("/signup/check-email", {
+    replace: true,
+    state: {
+      email,
+      accountType: "job_seeker",
+    },
+  });
+}
     } catch {
       setPasswordError(
         "We couldn't create your account right now. Please check your information and try again.",
@@ -466,6 +472,62 @@ function JobSeekerSignupPage() {
   );
 }
 
+function EmailConfirmationPage() {
+  const location = useLocation();
+
+  const state = location.state as {
+    email?: string;
+    accountType?: AccountType;
+  } | null;
+
+  const email = state?.email;
+  const accountLabel =
+    state?.accountType === "employer" ? "employer" : "job seeker";
+
+  return (
+    <AuthLayout
+      eyebrow="ACCOUNT CONFIRMATION"
+      title="Check your email to confirm your account."
+      description="You're one step away from getting started with MuvFwd."
+    >
+      <div className="auth-placeholder-panel">
+        <span className="auth-placeholder-symbol" aria-hidden="true">
+          ✉
+        </span>
+
+        <h2>Confirmation email sent</h2>
+
+        <p>
+          We've sent a confirmation link to:
+        </p>
+
+        {email && (
+          <p>
+            <strong>{email}</strong>
+          </p>
+        )}
+
+        <p>
+          To activate your {accountLabel} account, open the email from
+          Supabase and click the confirmation link.
+        </p>
+
+        <p>
+          Once your email is confirmed, return to MuvFwd and sign in
+          using the email address and password you registered with.
+        </p>
+
+        <p>
+          Can't find the email? Check your spam or junk folder.
+        </p>
+
+        <Link to="/login" className="auth-secondary-link">
+          Continue to sign in →
+        </Link>
+      </div>
+    </AuthLayout>
+  );
+}
 
 
 function LoginPage() {
@@ -1719,6 +1781,11 @@ function AppRouter() {
         path="/signup/job-seeker"
         element={<JobSeekerSignupPage />}
       />
+
+      <Route
+  path="/signup/check-email"
+  element={<EmailConfirmationPage />}
+/>
 
       <Route
         path="/signup/employer"

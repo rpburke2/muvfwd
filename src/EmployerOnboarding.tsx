@@ -320,12 +320,16 @@ export function EmployerSignupPage() {
       form.reset();
 
       if (signupData.session) {
-        navigate("/signup/employer/company", { replace: true });
-      } else {
-        setNotice(
-          "Your account has been created. Check your email for a confirmation link. After confirming your email, you'll be able to complete your company profile.",
-        );
-      }
+  navigate("/signup/employer/company", { replace: true });
+} else {
+  navigate("/signup/check-email", {
+    replace: true,
+    state: {
+      email,
+      accountType: "employer",
+    },
+  });
+}
     } catch {
       setErrorMessage(
         "We couldn't create your account right now. Please check your information and try again.",
