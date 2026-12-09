@@ -461,6 +461,7 @@ function JobSeekerSignupPage() {
   );
 }
 
+
 function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
@@ -468,8 +469,9 @@ function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const redirectTo =
-    (location.state as { from?: string } | null)?.from ?? "/app";
+  const requestedPath = (
+    location.state as { from?: string } | null
+  )?.from;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -488,20 +490,56 @@ function LoginPage() {
     setIsSubmitting(true);
 
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
+      const { data: signInData, error: signInError } =
+        await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
 
-      if (error) {
+      if (signInError || !signInData.user) {
         setErrorMessage(
           "We couldn't sign you in with those details. Check your email and password, or reset your password if needed.",
         );
         return;
       }
 
-      navigate(redirectTo, { replace: true });
-    } catch {
+      // Check whether this account belongs to an employer organization.
+      const { data: memberships, error: membershipError } =
+        await supabase
+          .from("company_members")
+          .select("company_id")
+          .eq("user_id", signInData.user.id)
+          .limit(1);
+
+      if (membershipError) {
+        console.error("Workspace lookup failed:", membershipError);
+
+        await supabase.auth.signOut();
+
+        setErrorMessage(
+          "Your account was authenticated, but we couldn't determine your workspace. Please try signing in again.",
+        );
+        return;
+      }
+
+      // Preserve an explicitly requested protected workspace.
+      if (
+        requestedPath === "/employer" ||
+        requestedPath === "/app" ||
+        requestedPath === "/signup/employer/company"
+      ) {
+        navigate(requestedPath, { replace: true });
+        return;
+      }
+
+      // Otherwise, employer membership takes priority.
+      const destination =
+        memberships && memberships.length > 0 ? "/employer" : "/app";
+
+      navigate(destination, { replace: true });
+    } catch (error) {
+      console.error("Login failed:", error);
+
       setErrorMessage(
         "We couldn't sign you in right now. Please try again in a moment.",
       );
@@ -594,6 +632,7 @@ function LoginPage() {
     </AuthLayout>
   );
 }
+
 
 function ForgotPasswordPage() {
   const [notice, setNotice] = useState("");
