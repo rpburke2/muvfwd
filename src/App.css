@@ -144,6 +144,28 @@
   background: #5540b8;
 }
 
+/* Secondary header action */
+
+.header-cta {
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  background: transparent;
+  font-size: 10px;
+  transition:
+    border-color 160ms ease,
+    color 160ms ease,
+    background 160ms ease;
+}
+
+.header-cta:hover {
+  transform: none;
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--surface-muted);
+}
+
 /* Hero */
 
 .hero-section {
@@ -352,29 +374,6 @@
   background: var(--yellow);
 }
 
-.hero-bottom {
-  position: absolute;
-  right: 10%;
-  bottom: 0;
-  left: 10%;
-  display: flex;
-  min-height: 62px;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--border);
-  color: var(--muted);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.1px;
-}
-
-.hero-bottom a {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  color: var(--teal);
-}
-
 /* Discovery */
 
 .discovery-section {
@@ -391,7 +390,7 @@
 }
 
 .section-eyebrow {
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .section-heading h2 {
@@ -1150,11 +1149,6 @@
     font-size: 58px;
   }
 
-  .hero-bottom {
-    right: 6%;
-    left: 6%;
-  }
-
   .discovery-section {
     padding-right: 6%;
     padding-left: 6%;
@@ -1213,17 +1207,6 @@
   .hero-art {
     width: min(90%, 340px);
     margin-top: 40px;
-  }
-
-  .hero-bottom {
-    right: 7%;
-    left: 7%;
-    font-size: 7px;
-  }
-
-  .hero-bottom span {
-    max-width: 55%;
-    line-height: 1.6;
   }
 
   .discovery-section {
@@ -1401,8 +1384,33 @@
   background: var(--surface-muted);
 }
 
-.account-chevron {
-  margin-right: -3px;
+/* Signed-out login link */
+
+.account-login-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    border-color 150ms ease,
+    color 150ms ease,
+    background 150ms ease;
+  white-space: nowrap;
+}
+
+.account-login-link:hover {
+  border-color: var(--teal);
+  color: var(--teal);
+  background: var(--surface-muted);
 }
 
 .account-menu {
@@ -1427,7 +1435,7 @@
 }
 
 .account-menu-label {
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.1em;

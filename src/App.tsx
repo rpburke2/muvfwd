@@ -1,7 +1,6 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowDown,
   ArrowUpRight,
   Bookmark,
   BriefcaseBusiness,
@@ -353,16 +352,17 @@ function AccountMenu() {
     navigate("/");
   }
 
-  // Signed-out state: show a login icon.
+  // Signed-out state: show a login icon and label.
   if (!user) {
     return (
       <Link
-        className="icon-button account-icon-button"
+        className="account-login-link"
         to="/login"
         aria-label="Log in"
         title="Log in"
       >
-        <LogIn size={19} />
+        <LogIn size={17} />
+        <span>Log in</span>
       </Link>
     );
   }
@@ -802,15 +802,6 @@ function App() {
             <div className="art-note note-bottom">MORE MOVING</div>
             <div className="art-yellow-mark" />
           </div>
-
-          <div className="hero-bottom">
-            <span>
-              GOOD OPPORTUNITIES SHOULDN'T BE HARD TO FIND.
-            </span>
-            <a href="#discover">
-              EXPLORE OPEN ROLES <ArrowDown size={14} />
-            </a>
-          </div>
         </section>
 
         <section className="discovery-section" id="discover">
@@ -822,7 +813,7 @@ function App() {
               </div>
 
               <h2>
-                Find your next <span>thing.</span>
+                Open <span>Roles</span>
               </h2>
 
               <p>
@@ -1016,14 +1007,14 @@ function App() {
             </span>
 
             <label className="sort-control">
-              <span className="sr-only">Sort opportunities</span>
+              <span className="sr-only">Sort</span>
               <select
                 className="sort-button"
                 value={sortBy}
                 onChange={(event) =>
                   setSortBy(event.target.value as SortOption)
                 }
-                aria-label="Sort opportunities"
+                aria-label="Sort"
               >
                 {sortOptions.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -1253,10 +1244,9 @@ function App() {
             <h2 id="save-modal-title">Save jobs for later.</h2>
 
             <p id="save-modal-description">
-              You'll need a MuvFwd account to save and keep track of
-              job postings. Account sign-up isn't available yet, but
-              you can browse opportunities and apply directly without
-              an account.
+              Saving jobs isn't available just yet. For now, you can
+              browse opportunities and apply directly through the
+              employer's website without creating an account.
             </p>
 
             <button
