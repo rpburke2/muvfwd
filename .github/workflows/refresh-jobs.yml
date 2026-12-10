@@ -36,6 +36,9 @@ jobs:
       - name: Run TypeScript checks
         run: npm run check
 
+      - name: Run unit tests
+        run: npm test
+
       - name: Build ingestion pipeline
         run: npm run ingest:build
 
