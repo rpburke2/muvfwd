@@ -4,6 +4,8 @@ import type {
   WorkplaceType,
 } from "../types/job.js";
 
+import { fetchJson } from "./http.js";
+
 interface GreenhouseLocation {
   name?: string;
 }
@@ -340,43 +342,9 @@ export async function fetchGreenhouseJobs(
     `https://boards-api.greenhouse.io/v1/boards/` +
     `${encodeURIComponent(boardToken)}/jobs?content=true`;
 
-  let response: Response;
-
-  try {
-    response = await fetch(url, {
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        Accept: "application/json",
-      },
-    });
-  } catch (error: unknown) {
-    if (error instanceof Error && error.name === "TimeoutError") {
-      throw new Error(
-        `Greenhouse request timed out for "${boardToken}".`
-      );
-    }
-
-    throw new Error(
-      `Unable to reach Greenhouse for "${boardToken}".`
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Greenhouse request failed for "${boardToken}": ` +
-      `${response.status} ${response.statusText}`
-    );
-  }
-
-  let data: unknown;
-
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(
-      `Greenhouse returned invalid JSON for "${boardToken}".`
-    );
-  }
+  const data = await fetchJson(url, {
+    label: `Greenhouse board "${boardToken}"`,
+  });
 
   if (
     !isRecord(data) ||

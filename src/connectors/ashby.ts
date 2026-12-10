@@ -5,6 +5,8 @@ import type {
   WorkplaceType,
 } from "../types/job.js";
 
+import { fetchJson } from "./http.js";
+
 interface AshbySalary {
   min?: number;
   max?: number;
@@ -313,44 +315,9 @@ export async function fetchAshbyJobs(
     `https://api.ashbyhq.com/posting-api/job-board/` +
     `${encodeURIComponent(companySlug)}?includeCompensation=true`;
 
-  let response: Response;
-
-  try {
-    response = await fetch(url, {
-      signal: AbortSignal.timeout(15000),
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-      },
-    });
-  } catch (error: unknown) {
-    if (error instanceof Error && error.name === "TimeoutError") {
-      throw new Error(
-        `Ashby request timed out for "${companySlug}".`
-      );
-    }
-
-    throw new Error(
-      `Unable to reach Ashby for "${companySlug}".`
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Ashby request failed for "${companySlug}": ` +
-      `${response.status} ${response.statusText}`
-    );
-  }
-
-  let data: unknown;
-
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(
-      `Ashby returned invalid JSON for "${companySlug}".`
-    );
-  }
+  const data = await fetchJson(url, {
+    label: `Ashby board "${companySlug}"`,
+  });
 
   if (!isRecord(data) || !Array.isArray(data.jobs)) {
     throw new Error(

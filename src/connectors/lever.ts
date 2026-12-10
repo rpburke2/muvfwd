@@ -5,6 +5,8 @@ import type {
   WorkplaceType,
 } from "../types/job.js";
 
+import { fetchJson } from "./http.js";
+
 interface LeverCategories {
   commitment?: string;
   department?: string;
@@ -353,44 +355,9 @@ export async function fetchLeverJobs(
     `https://api.lever.co/v0/postings/` +
     `${encodeURIComponent(companySlug)}?mode=json`;
 
-  let response: Response;
-
-  try {
-    response = await fetch(url, {
-      signal: AbortSignal.timeout(15000),
-      redirect: "error",
-      headers: {
-        Accept: "application/json",
-      },
-    });
-  } catch (error: unknown) {
-    if (error instanceof Error && error.name === "TimeoutError") {
-      throw new Error(
-        `Lever request timed out for "${companySlug}".`
-      );
-    }
-
-    throw new Error(
-      `Unable to reach Lever for "${companySlug}".`
-    );
-  }
-
-  if (!response.ok) {
-    throw new Error(
-      `Lever request failed for "${companySlug}": ` +
-      `${response.status} ${response.statusText}`
-    );
-  }
-
-  let data: unknown;
-
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error(
-      `Lever returned invalid JSON for "${companySlug}".`
-    );
-  }
+  const data = await fetchJson(url, {
+    label: `Lever board "${companySlug}"`,
+  });
 
   if (!Array.isArray(data)) {
     throw new Error(

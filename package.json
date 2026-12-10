@@ -8,7 +8,7 @@
     "build": "npm run check && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
-    "test": "node --import tsx --test src/__tests__/jobLifecycle.test.ts src/__tests__/jobQuality.test.ts src/__tests__/jobRelevance.test.ts src/__tests__/jobFreshness.test.ts src/__tests__/safeExternalUrl.test.ts",
+    "test": "node --import tsx --test src/__tests__/jobLifecycle.test.ts src/__tests__/jobQuality.test.ts src/__tests__/jobRelevance.test.ts src/__tests__/jobFreshness.test.ts src/__tests__/safeExternalUrl.test.ts src/__tests__/httpJson.test.ts",
     "ingest:dev": "tsx watch src/pipeline/runIngestion.ts",
     "ingest:build": "tsc -p tsconfig.json",
     "ingest:start": "node dist/pipeline/runIngestion.js",
