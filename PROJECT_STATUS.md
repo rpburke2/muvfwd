@@ -2,7 +2,7 @@
 
 Last verified: 2026-12-10
 Branch: `main` | HEAD: `f2073c5` (Harden ATS connector HTTP reliability)
-Remote: `origin` (GitHub) | Working tree: clean except untracked `opencode.jsonc` and `scrapers/`
+Remote: `origin` (GitHub) | Working tree: Priority 3 source-coverage changes are uncommitted; `opencode.jsonc` and `scrapers/` remain untracked
 
 ## 1. Project overview
 
@@ -25,11 +25,13 @@ MuvFwd is a technology-focused job discovery platform. It collects public job li
 | Initial automated verification baseline | `65fe162` | Added `npm test` with lifecycle, quality, relevance, freshness, URL-safety, and HTTP tests; CI runs check, test, and build. |
 | Priority 1 — External URL handling hardening | `396ec81` | Added `safeExternalUrl`; applies URL safety to job and profile links. |
 | Priority 2 — ATS connector HTTP reliability | `f2073c5` | Added centralized `fetchJson` with no redirects, JSON-only responses, size caps, retry/backoff, and sanitized errors. |
+| Priority 3 — Source coverage expansion | Uncommitted | Added five verified boards through the existing registry and connectors: Affirm, Reddit, and Robinhood (Greenhouse); Sierra and Supabase (Ashby). |
 
 **Current verification (run 2026-12-10):**
-- `npm test` — 46 passed, 0 failed.
+- `npm test` — 56 passed, 0 failed.
 - `npm run check` — all three TypeScript configurations pass.
-- HEAD is the Priority 2 HTTP-reliability commit.
+- Live read-only check across all 10 configured boards: 1,927 raw listings, 0 quality rejects, 0 duplicates, 1,381 relevant/review listings.
+- HEAD is still the Priority 2 HTTP-reliability commit; the Priority 3 changes are uncommitted.
 
 Priority labels were confirmed by the Founder on 2026-12-10; they are not encoded in the repository.
 
@@ -37,8 +39,9 @@ Priority labels were confirmed by the Founder on 2026-12-10; they are not encode
 
 **Python collection (`scrapers/`)** — currently **not implemented**: every file is zero bytes (`discover.py`, `enrich.py`, `sources.py`, `run.py`, `companies.json`, `requirements.txt`, tests). The directory is untracked. No executable Python collection code or verifiable responsibility exists in the repository yet.
 
-**TypeScript ingestion** — `src/pipeline/runIngestion.ts` owns:
-- Source registry: 5 boards — GitLab and Oscar Health (Greenhouse), Palantir (Lever), Ramp and Notion (Ashby).
+**TypeScript ingestion** — `src/pipeline/runIngestion.ts` owns orchestration, and `src/pipeline/sourceConfig.ts` owns the validated source registry:
+- 10 boards — GitLab, Oscar Health, Affirm, Reddit, and Robinhood (Greenhouse); Palantir (Lever); Ramp, Notion, Sierra, and Supabase (Ashby).
+- Board identity, output file, and fetcher are derived from one `{source, boardToken, name}` definition; startup validation checks uniqueness, naming, and connector support.
 - Connectors: `src/connectors/{greenhouse,lever,ashby}.ts`, all using `http.ts`.
 - Quality validation and lifecycle reconciliation.
 - Atomic writes to `output/all-jobs.json` and `state/job-lifecycle.json`.
@@ -53,7 +56,7 @@ Priority labels were confirmed by the Founder on 2026-12-10; they are not encode
 
 **Frontend** — `src/App.tsx` is the public discovery page; `src/AppRouter.tsx` protects `/app` (job seeker), employer routes, and `/admin`. Saving jobs is not implemented; the save dialog explicitly says it is unavailable and browsing remains account-free.
 
-**Current data:** `public/jobs.json` has 791 listings (610 relevant, 181 review; 269 Greenhouse, 242 Lever, 280 Ashby). Lifecycle state has 1,087 records (1,064 active, 23 missing, 0 retired). Last verified 2026-12-10T13:15:35Z.
+**Current data:** The published `public/jobs.json` still reflects the pre-expansion five-board refresh: 791 listings (610 relevant, 181 review; 269 Greenhouse, 242 Lever, 280 Ashby). Lifecycle state still has 1,087 pre-expansion records. The next scheduled refresh will add the five new boards; the live read-only check projected 1,381 publishable listings across all 10 boards.
 
 ## 4. Security requirements
 
@@ -73,10 +76,10 @@ Priority labels were confirmed by the Founder on 2026-12-10; they are not encode
 
 ## 6. Upcoming priorities
 
-**Priority 3 — Improve source coverage using the existing architecture**
-- Add employers/ATS boards through the existing `SourceConfig` and connector pattern.
-- `JobSource` already lists `workable`, `personio`, and `teamtailor`, but no connectors exist for them.
-- New sources must pass quality validation, lifecycle reconciliation, relevance classification, and publishing guards.
+**Priority 3 — Improve source coverage using the existing architecture** — implemented, pending commit
+- Added five verified employer boards: Affirm, Reddit, Robinhood (Greenhouse) and Sierra, Supabase (Ashby).
+- The registry now lives in `src/pipeline/sourceConfig.ts`; `runIngestion.ts` validates it before starting network work.
+- Workable, Personio, and Teamtailor remain deferred: `JobSource` lists them, but no connectors exist yet, so adding them is a larger follow-on tranche rather than a configuration-only change.
 
 **Subsequent milestone — Integrate the Python scraper into the ingestion pipeline**
 - Replace/augment collection with the Python scraper while keeping TypeScript as the validation, lifecycle, relevance, and publishing authority.

@@ -16,25 +16,19 @@ import type {
   JobLifecycleState,
 } from "../types/jobLifecycle.js";
 
-import { fetchGreenhouseJobs } from "../connectors/greenhouse.js";
-import { fetchLeverJobs } from "../connectors/lever.js";
-import { fetchAshbyJobs } from "../connectors/ashby.js";
-
 import { checkJobQuality } from "../utils/jobQuality.js";
+
+import type { SourceConfig } from "./sourceConfig.js";
+import {
+  SOURCES,
+  validateSourceRegistry,
+} from "./sourceConfig.js";
 
 import {
   createInitialJobLifecycleState,
   createJobKey,
   reconcileJobLifecycle,
 } from "../utils/jobLifecycle.js";
-
-interface SourceConfig {
-  id: string;
-  name: string;
-  source: Job["source"];
-  outputFile: string;
-  fetchJobs: () => Promise<Job[]>;
-}
 
 interface SourceResult {
   boardId: string;
@@ -83,44 +77,6 @@ const LIFECYCLE_FILE = resolve(
 const MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK = 20;
 const MAX_ALLOWED_FEED_DROP_RATIO = 0.5;
 const MINIMUM_ABSOLUTE_FEED_DROP = 10;
-
-const SOURCES: SourceConfig[] = [
-  {
-    id: "greenhouse:gitlab",
-    name: "GitLab",
-    source: "greenhouse",
-    outputFile: "greenhouse-gitlab.json",
-    fetchJobs: () => fetchGreenhouseJobs("gitlab"),
-  },
-  {
-    id: "greenhouse:oscar",
-    name: "Oscar Health",
-    source: "greenhouse",
-    outputFile: "greenhouse-oscar.json",
-    fetchJobs: () => fetchGreenhouseJobs("oscar"),
-  },
-  {
-    id: "lever:palantir",
-    name: "Palantir",
-    source: "lever",
-    outputFile: "lever-palantir.json",
-    fetchJobs: () => fetchLeverJobs("palantir", "Palantir"),
-  },
-  {
-    id: "ashby:ramp",
-    name: "Ramp",
-    source: "ashby",
-    outputFile: "ashby-ramp.json",
-    fetchJobs: () => fetchAshbyJobs("ramp", "Ramp"),
-  },
-  {
-    id: "ashby:notion",
-    name: "Notion",
-    source: "ashby",
-    outputFile: "ashby-notion.json",
-    fetchJobs: () => fetchAshbyJobs("notion", "Notion"),
-  },
-];
 
 function isRecord(
   value: unknown,
@@ -868,6 +824,15 @@ function countLifecycleTransitions(
 
 async function main(): Promise<void> {
   console.log("\nMuvFwd multi-source ingestion starting...\n");
+
+  const sourceErrors = validateSourceRegistry(SOURCES);
+
+  if (sourceErrors.length > 0) {
+    throw new Error(
+      "Invalid source configuration:\n" +
+      sourceErrors.join("\n"),
+    );
+  }
 
   await mkdir(OUTPUT_DIRECTORY, { recursive: true });
   await mkdir(STATE_DIRECTORY, { recursive: true });
