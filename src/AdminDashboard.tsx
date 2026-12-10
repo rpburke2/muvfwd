@@ -13,6 +13,7 @@ import {
   Moon,
 } from "lucide-react";
 import { supabase } from "./lib/supabase";
+import { getSafeExternalUrl } from "./utils/safeExternalUrl";
 import "./AdminDashboard.css";
 
 type VerificationStatus =
@@ -126,6 +127,10 @@ export default function AdminDashboard() {
 
   const selectedItem = queue.find(
     (item) => item.verification.id === selectedId,
+  );
+
+  const safeCompanyWebsite = getSafeExternalUrl(
+    selectedItem?.company.website,
   );
 
   useEffect(() => {
@@ -579,13 +584,17 @@ export default function AdminDashboard() {
                       <div>
                         <span>WEBSITE</span>
                         {selectedItem.company.website ? (
-                          <a
-                            href={selectedItem.company.website}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {selectedItem.company.website}
-                          </a>
+                          safeCompanyWebsite ? (
+                            <a
+                              href={safeCompanyWebsite}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {selectedItem.company.website}
+                            </a>
+                          ) : (
+                            <strong>{selectedItem.company.website}</strong>
+                          )
                         ) : (
                           <strong>Not provided</strong>
                         )}

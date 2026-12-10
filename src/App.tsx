@@ -33,6 +33,8 @@ import {
   type JobFreshness,
 } from "./utils/jobFreshness.js";
 
+import { getSafeExternalUrl } from "./utils/safeExternalUrl.js";
+
 import "./App.css";
 
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -1884,6 +1886,12 @@ function App() {
                 const department =
                   job.department || formatEmployment(job.employmentType);
 
+                // The published feed is fetched at runtime, so its links are
+                // not trusted. Only validated HTTP(S) URLs become anchors.
+                const applicationUrl = getSafeExternalUrl(
+                  job.applicationUrl
+                );
+
                 return (
                   <article className="job-card" key={job.id}>
                     <div
@@ -1956,15 +1964,26 @@ function App() {
                         <Bookmark size={18} />
                       </button>
 
-                      <a
-                        className="job-open-button"
-                        href={job.applicationUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        aria-label={`Apply for ${job.title} at ${job.company}`}
-                      >
-                        <ArrowUpRight size={19} />
-                      </a>
+                      {applicationUrl ? (
+                        <a
+                          className="job-open-button"
+                          href={applicationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Apply for ${job.title} at ${job.company}`}
+                        >
+                          <ArrowUpRight size={19} />
+                        </a>
+                      ) : (
+                        <span
+                          className="job-open-button job-open-button-disabled"
+                          role="img"
+                          aria-label="Application link unavailable"
+                          title="Application link unavailable"
+                        >
+                          <ArrowUpRight size={19} />
+                        </span>
+                      )}
                     </div>
                   </article>
                 );

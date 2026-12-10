@@ -917,6 +917,15 @@
   background: #5540b8;
 }
 
+.job-open-button.job-open-button-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.job-open-button.job-open-button-disabled:hover {
+  background: var(--violet);
+}
+
 /* Empty and error states */
 
 .empty-state {

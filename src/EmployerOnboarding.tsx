@@ -4,6 +4,7 @@ import type { FormEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { LogOut, Moon, Sun, Building2, ShieldCheck, Clock } from "lucide-react";
 import { supabase } from "./lib/supabase";
+import { getSafeExternalUrl } from "./utils/safeExternalUrl";
 
 type Theme = "light" | "dark";
 
@@ -584,17 +585,14 @@ export function EmployerCompanySetupPage() {
       return;
     }
 
-    if (company.website.trim()) {
-      try {
-        const website = new URL(company.website.trim());
+    const websiteInput = company.website.trim();
+    const website = websiteInput
+      ? getSafeExternalUrl(websiteInput)
+      : null;
 
-        if (!["http:", "https:"].includes(website.protocol)) {
-          throw new Error("Invalid protocol");
-        }
-      } catch {
-        setErrorMessage("Enter a valid company website address.");
-        return;
-      }
+    if (websiteInput && !website) {
+      setErrorMessage("Enter a valid company website address.");
+      return;
     }
 
     setIsSubmitting(true);
@@ -628,7 +626,7 @@ export function EmployerCompanySetupPage() {
         .from("companies")
         .update({
           name,
-          website: company.website.trim() || null,
+          website,
           industry: company.industry.trim() || null,
           company_size: company.company_size || null,
           headquarters_location:
@@ -982,6 +980,8 @@ export function EmployerDashboardPage() {
 
 const verificationStatus = verification?.status ?? "draft";
 
+  const safeCompanyWebsite = getSafeExternalUrl(company?.website);
+
   return (
     <EmployerLayout
       eyebrow="EMPLOYER WORKSPACE"
@@ -1057,9 +1057,17 @@ const verificationStatus = verification?.status ?? "draft";
               {company.website && (
                 <div>
                   <span>WEBSITE</span>
-                  <a href={company.website} target="_blank" rel="noopener noreferrer">
-                    {company.website}
-                  </a>
+                  {safeCompanyWebsite ? (
+                    <a
+                      href={safeCompanyWebsite}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {company.website}
+                    </a>
+                  ) : (
+                    <strong>{company.website}</strong>
+                  )}
                 </div>
               )}
             </div>
