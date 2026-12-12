@@ -162,6 +162,19 @@ def _text(value):
     return text or None
 
 
+def _optional_text(value):
+    """Return a trimmed string, or None for non-strings and blank values.
+
+    Artifact fields such as ``employmentType`` must stay strings or null. Some
+    providers return structured values for these fields, so never stringify a
+    malformed value into the artifact.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
 def make_job(*, external_id, title, company, url, source, source_board_id,
              source_board_name, location="", posted=None, updated=None,
              description="", tags=None, remote=False, workplace_type=None,
@@ -177,6 +190,10 @@ def make_job(*, external_id, title, company, url, source, source_board_id,
     title = _text(title)
     company = _text(company)
     url = _text(url)
+    workplace_type = _optional_text(workplace_type)
+    employment_type = _optional_text(employment_type)
+    salary_currency = _optional_text(salary_currency)
+    department = _optional_text(department)
 
     if not (external_id and title and company and url):
         return None
@@ -205,7 +222,7 @@ def make_job(*, external_id, title, company, url, source, source_board_id,
         "salaryMin": int(salary_min) if salary_min else None,
         "salaryMax": int(salary_max) if salary_max else None,
         "salaryCurrency": salary_currency,
-        "department": department or None,
+        "department": department,
         "tags": [str(t) for t in (tags or []) if t],
         "raw": raw if isinstance(raw, dict) else {},
     }

@@ -213,6 +213,67 @@ class FieldTests(unittest.TestCase):
         self.assertIsNone(enrich.build_row(job, 2, False))
 
 
+class MakeJobFieldTests(unittest.TestCase):
+    def test_employment_type_keeps_valid_strings_and_trims_whitespace(self):
+        for value, expected in {
+            "Full-time": "Full-time",
+            "  Full-time  ": "Full-time",
+            "\tContract\n": "Contract",
+        }.items():
+            with self.subTest(value=value):
+                job = sample_job(employment_type=value)
+                self.assertIsNotNone(job)
+                self.assertEqual(job["employmentType"], expected)
+
+    def test_employment_type_turns_empty_and_null_into_none(self):
+        for value in (None, "", "   ", "\t\n"):
+            with self.subTest(value=value):
+                job = sample_job(employment_type=value)
+                self.assertIsNotNone(job)
+                self.assertIsNone(job["employmentType"])
+
+    def test_employment_type_rejects_non_string_provider_values(self):
+        for value in (
+            ["Full-time"],
+            {"label": "Full-time"},
+            1,
+            1.5,
+            True,
+            False,
+        ):
+            with self.subTest(value=value):
+                job = sample_job(employment_type=value)
+                self.assertIsNotNone(job)
+                self.assertIsNone(job["employmentType"])
+                self.assertEqual(job["title"], "Senior React Developer")
+                self.assertEqual(job["source"], "test")
+                self.assertEqual(job["externalId"], "job-1")
+
+    def test_other_optional_string_fields_are_normalized(self):
+        job = sample_job(
+            workplace_type={"label": "remote"},
+            salary_currency=123,
+            department=["Engineering"],
+            remote=False,
+        )
+
+        self.assertIsNotNone(job)
+        self.assertIsNone(job["workplaceType"])
+        self.assertIsNone(job["salaryCurrency"])
+        self.assertIsNone(job["department"])
+
+    def test_optional_strings_preserve_valid_values(self):
+        job = sample_job(
+            workplace_type=" hybrid ",
+            salary_currency=" USD ",
+            department=" Engineering ",
+        )
+
+        self.assertEqual(job["workplaceType"], "hybrid")
+        self.assertEqual(job["salaryCurrency"], "USD")
+        self.assertEqual(job["department"], "Engineering")
+
+
 class ArtifactTests(unittest.TestCase):
     def test_successful_collection_contract(self):
         job = sample_job()
@@ -236,6 +297,25 @@ class ArtifactTests(unittest.TestCase):
         self.assertEqual(collected["sourceBoardId"], "test:all")
         self.assertEqual(collected["raw"], {"providerId": "job-1"})
         self.assertEqual(collected["url"], "https://example.com/jobs/1")
+        self.assertEqual(artifact.validate_artifact(payload), [])
+
+    def test_malformed_optional_strings_still_produce_valid_artifacts(self):
+        job = sample_job(
+            employment_type={"label": "Full-time"},
+            workplace_type=["remote"],
+            salary_currency={"code": "USD"},
+            department=42,
+            remote=False,
+        )
+        result = run.collect_sources([make_board(lambda: [job])], [])
+        payload = run.build_artifact(result)
+
+        collected = payload["jobs"][0]
+        self.assertIsNone(collected["employmentType"])
+        self.assertIsNone(collected["workplaceType"])
+        self.assertIsNone(collected["salaryCurrency"])
+        self.assertIsNone(collected["department"])
+        self.assertEqual(collected["title"], "Senior React Developer")
         self.assertEqual(artifact.validate_artifact(payload), [])
 
     def test_failed_source_is_not_successful_empty(self):
