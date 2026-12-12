@@ -15,6 +15,7 @@ import type { Job } from "../types/job.js";
 import { checkJobQuality } from "../utils/jobQuality.js";
 import { classifyJobs } from "../utils/jobRelevance.js";
 import { createJobKey } from "../utils/jobLifecycle.js";
+import { getUnsafeFeedReduction } from "../utils/feedGuard.js";
 
 const INPUT_FILE = resolve("output", "all-jobs.json");
 const OUTPUT_FILE = resolve("public", "jobs.json");
@@ -108,27 +109,21 @@ function validatePublicFeedSize(
     );
   }
 
-  const previousCount = previousJobs.length;
-  const nextCount = nextJobs.length;
-  const reduction = previousCount - nextCount;
+  const unsafe = getUnsafeFeedReduction(
+    previousJobs.length,
+    nextJobs.length,
+    {
+      minimumPreviousJobs: MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK,
+      minimumAbsoluteDrop: MINIMUM_ABSOLUTE_PUBLIC_FEED_DROP,
+      maxDropRatio: MAX_ALLOWED_PUBLIC_FEED_DROP_RATIO,
+    },
+  );
 
-  if (
-    previousCount < MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK
-  ) {
-    return;
-  }
-
-  const reductionRatio = reduction / previousCount;
-
-  if (
-    reduction > 0 &&
-    reduction >= MINIMUM_ABSOLUTE_PUBLIC_FEED_DROP &&
-    reductionRatio > MAX_ALLOWED_PUBLIC_FEED_DROP_RATIO
-  ) {
+  if (unsafe) {
     throw new Error(
       "Suspicious public feed reduction detected. " +
-      `Previous: ${previousCount}, new: ${nextCount}, ` +
-      `reduction: ${Math.round(reductionRatio * 100)}%. ` +
+      `Previous: ${previousJobs.length}, new: ${nextJobs.length}, ` +
+      `reduction: ${Math.round(unsafe.reductionRatio * 100)}%. ` +
       "Manual investigation is required. " +
       "The existing public feed was left untouched.",
     );

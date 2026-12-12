@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import {
   ArrowUpRight,
   Bookmark,
@@ -34,6 +41,22 @@ import {
 } from "./utils/jobFreshness.js";
 
 import { getSafeExternalUrl } from "./utils/safeExternalUrl.js";
+
+import {
+  DEFAULT_PAGE_SIZE,
+  clampPage,
+  getPageCount,
+  getPageSlice,
+  getPageTokens,
+  getResultRange,
+} from "./utils/jobPagination.js";
+
+import {
+  buildSuggestionIndex,
+  getJobSuggestions,
+  getSuggestionKeyAction,
+  type JobSuggestion,
+} from "./utils/jobSuggestions.js";
 
 import "./App.css";
 
@@ -74,7 +97,24 @@ const sourceFilters: { value: JobSource; label: string }[] = [
   { value: "greenhouse", label: "Greenhouse" },
   { value: "lever", label: "Lever" },
   { value: "ashby", label: "Ashby" },
+  { value: "workable", label: "Workable" },
+  { value: "recruitee", label: "Recruitee" },
+  { value: "smartrecruiters", label: "SmartRecruiters" },
+  { value: "remotive", label: "Remotive" },
+  { value: "remoteok", label: "RemoteOK" },
+  { value: "weworkremotely", label: "We Work Remotely" },
+  { value: "jobicy", label: "Jobicy" },
+  { value: "himalayas", label: "Himalayas" },
+  { value: "adzuna", label: "Adzuna" },
+  { value: "usajobs", label: "USAJobs" },
 ];
+
+const suggestionKindLabels: Record<JobSuggestion["kind"], string> = {
+  title: "Job title",
+  company: "Company",
+  skill: "Skill",
+  location: "Location",
+};
 
 const freshnessFilters: { value: JobFreshness; label: string }[] = [
   { value: "fresh", label: "Fresh (0–30 days)" },
@@ -109,7 +149,11 @@ function getCompanyColor(source: Job["source"]): string {
     case "lever":
       return "dark";
     case "ashby":
+    case "smartrecruiters":
       return "blue";
+    case "workable":
+    case "recruitee":
+      return "violet";
     default:
       return "yellow";
   }
@@ -1222,6 +1266,12 @@ function App() {
 
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("newest");
+  const [page, setPage] = useState(1);
+
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [activeSuggestion, setActiveSuggestion] = useState(-1);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
 
   const [selectedWorkplaces, setSelectedWorkplaces] = useState<
     WorkplaceType[]
@@ -1355,6 +1405,36 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 160);
+
+    return () => {
+      window.clearTimeout(timeout);
+    };
+  }, [search]);
+
+  useEffect(() => {
+    if (!suggestionsOpen) return;
+
+    function handlePointerDown(event: PointerEvent): void {
+      if (
+        searchWrapRef.current &&
+        !searchWrapRef.current.contains(event.target as Node)
+      ) {
+        setSuggestionsOpen(false);
+        setActiveSuggestion(-1);
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [suggestionsOpen]);
+
+  useEffect(() => {
     if (!saveModalOpen) return;
 
     function handleEscape(event: KeyboardEvent): void {
@@ -1439,6 +1519,7 @@ function App() {
         job.company,
         job.department ?? "",
         locationText,
+        ...(job.tags ?? []),
         formatWorkplace(job.workplaceType),
         formatEmployment(job.employmentType),
       ]
@@ -1515,6 +1596,136 @@ function App() {
     selectedFreshness,
     sortBy,
   ]);
+
+  const suggestionIndex = useMemo(
+    () => buildSuggestionIndex(jobs),
+    [jobs]
+  );
+
+  const suggestions = useMemo(
+    () =>
+      suggestionsOpen && debouncedSearch.trim()
+        ? getJobSuggestions(suggestionIndex, debouncedSearch, 8)
+        : [],
+    [suggestionIndex, debouncedSearch, suggestionsOpen]
+  );
+
+  useEffect(() => {
+    setActiveSuggestion(-1);
+  }, [debouncedSearch]);
+
+  // Every search/filter/sort change starts a new result set at page 1.
+  useEffect(() => {
+    setPage(1);
+  }, [
+    search,
+    selectedWorkplaces,
+    selectedEmployment,
+    selectedSources,
+    selectedFreshness,
+    sortBy,
+  ]);
+
+  // A data refresh or filter change can invalidate the current page.
+  useEffect(() => {
+    setPage((current) =>
+      clampPage(current, filteredJobs.length, DEFAULT_PAGE_SIZE)
+    );
+  }, [filteredJobs.length]);
+
+  const pageCount = getPageCount(
+    filteredJobs.length,
+    DEFAULT_PAGE_SIZE
+  );
+  const safePage = clampPage(
+    page,
+    filteredJobs.length,
+    DEFAULT_PAGE_SIZE
+  );
+  const pageJobs = getPageSlice(
+    filteredJobs,
+    safePage,
+    DEFAULT_PAGE_SIZE
+  );
+  const resultRange = getResultRange(
+    safePage,
+    filteredJobs.length,
+    DEFAULT_PAGE_SIZE
+  );
+  const pageTokens = getPageTokens(
+    safePage,
+    filteredJobs.length,
+    DEFAULT_PAGE_SIZE
+  );
+
+  function scrollToResults(): void {
+    document.getElementById("job-results")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }
+
+  function changePage(nextPage: number): void {
+    setPage(
+      clampPage(nextPage, filteredJobs.length, DEFAULT_PAGE_SIZE)
+    );
+    scrollToResults();
+  }
+
+  function applySearch(): void {
+    setPage(1);
+    setSuggestionsOpen(false);
+    setActiveSuggestion(-1);
+    scrollToResults();
+  }
+
+  function selectSuggestion(suggestion: JobSuggestion): void {
+    setSearch(suggestion.value);
+    setDebouncedSearch(suggestion.value);
+    setPage(1);
+    setSuggestionsOpen(false);
+    setActiveSuggestion(-1);
+    scrollToResults();
+  }
+
+  function handleSearchKeyDown(
+    event: ReactKeyboardEvent<HTMLInputElement>
+  ): void {
+    // Let the native search input clear itself when no suggestion list is open.
+    if (event.key === "Escape" && !suggestionsOpen) return;
+
+    const action = getSuggestionKeyAction(
+      event.key,
+      activeSuggestion,
+      suggestions.length
+    );
+
+    if (!action) return;
+
+    if (action.type === "move") {
+      event.preventDefault();
+      setActiveSuggestion(action.index);
+      setSuggestionsOpen(true);
+      return;
+    }
+
+    if (action.type === "select") {
+      event.preventDefault();
+      const suggestion = suggestions[action.index];
+      if (suggestion) selectSuggestion(suggestion);
+      return;
+    }
+
+    if (action.type === "close") {
+      event.preventDefault();
+      setSuggestionsOpen(false);
+      setActiveSuggestion(-1);
+      return;
+    }
+
+    event.preventDefault();
+    applySearch();
+  }
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -1657,15 +1868,64 @@ function App() {
           </div>
 
           <div className="search-panel">
-            <div className="search-input-wrap">
+            <div className="search-input-wrap" ref={searchWrapRef}>
               <Search size={19} />
               <input
                 type="search"
                 placeholder="Job title, company, location, or keyword"
                 value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                aria-label="Search company names, job titles, locations, and listing details"
+                onChange={(event) => {
+                  setSearch(event.target.value);
+                  setPage(1);
+                  setSuggestionsOpen(true);
+                  setActiveSuggestion(-1);
+                }}
+                onFocus={() => {
+                  if (search.trim()) setSuggestionsOpen(true);
+                }}
+                onKeyDown={handleSearchKeyDown}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={suggestions.length > 0}
+                aria-controls="job-search-suggestions"
+                aria-activedescendant={
+                  activeSuggestion >= 0
+                    ? `job-suggestion-${activeSuggestion}`
+                    : undefined
+                }
+                aria-label="Search company names, job titles, skills, locations, and listing details"
               />
+
+              {suggestions.length > 0 && (
+                <ul
+                  className="search-suggestions"
+                  id="job-search-suggestions"
+                  role="listbox"
+                  aria-label="Search suggestions"
+                >
+                  {suggestions.map((suggestion, index) => (
+                    <li
+                      key={`${suggestion.kind}:${suggestion.value}`}
+                      id={`job-suggestion-${index}`}
+                      role="option"
+                      aria-selected={activeSuggestion === index}
+                      className={
+                        activeSuggestion === index ? "active" : undefined
+                      }
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setActiveSuggestion(index)}
+                      onClick={() => selectSuggestion(suggestion)}
+                    >
+                      <span className="suggestion-kind">
+                        {suggestionKindLabels[suggestion.kind]}
+                      </span>
+                      <span className="suggestion-value">
+                        {suggestion.value}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <button
@@ -1693,12 +1953,7 @@ function App() {
             <button
               className="search-submit"
               type="button"
-              onClick={() =>
-                document.getElementById("job-results")?.scrollIntoView({
-                  behavior: "smooth",
-                  block: "start",
-                })
-              }
+              onClick={applySearch}
             >
               SEARCH <ArrowUpRight size={16} />
             </button>
@@ -1817,8 +2072,14 @@ function App() {
           )}
 
           <div className="results-toolbar">
-            <span>
-              SHOWING <strong>{filteredJobs.length}</strong> OPPORTUNITIES
+            <span aria-live="polite">
+              SHOWING{" "}
+              <strong>
+                {resultRange
+                  ? `${resultRange.start}–${resultRange.end}`
+                  : "0"}
+              </strong>{" "}
+              OF <strong>{filteredJobs.length}</strong> OPPORTUNITIES
               {activeFilterCount > 0 && (
                 <button
                   className="toolbar-clear-button"
@@ -1875,7 +2136,7 @@ function App() {
 
             {!loading &&
               !loadError &&
-              filteredJobs.map((job) => {
+              pageJobs.map((job) => {
                 const freshness = getJobFreshnessForJob(job);
 
                 const location =
@@ -2011,6 +2272,66 @@ function App() {
                 </div>
               )}
           </div>
+
+          {!loading && !loadError && filteredJobs.length > 0 && (
+            <nav
+              className="job-pagination"
+              aria-label="Job results pages"
+            >
+              <button
+                className="pagination-step"
+                type="button"
+                onClick={() => changePage(safePage - 1)}
+                disabled={safePage <= 1}
+                aria-label="Previous page of job results"
+              >
+                Previous
+              </button>
+
+              <div className="pagination-pages">
+                {pageTokens.map((token, index) =>
+                  token === "ellipsis" ? (
+                    <span
+                      className="pagination-ellipsis"
+                      key={`ellipsis-${index}`}
+                      aria-hidden="true"
+                    >
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      className={`pagination-page ${
+                        token === safePage ? "active" : ""
+                      }`}
+                      key={token}
+                      type="button"
+                      onClick={() => changePage(token)}
+                      aria-label={`Go to page ${token}`}
+                      aria-current={
+                        token === safePage ? "page" : undefined
+                      }
+                    >
+                      {token}
+                    </button>
+                  )
+                )}
+              </div>
+
+              <button
+                className="pagination-step"
+                type="button"
+                onClick={() => changePage(safePage + 1)}
+                disabled={safePage >= pageCount}
+                aria-label="Next page of job results"
+              >
+                Next
+              </button>
+
+              <span className="pagination-position">
+                Page {safePage} of {pageCount}
+              </span>
+            </nav>
+          )}
 
           <p className="demo-disclaimer">
             Listings are collected from public company career sources.

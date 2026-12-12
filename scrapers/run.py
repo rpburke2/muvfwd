@@ -604,6 +604,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limit-companies", type=int, help="only the first N companies")
     parser.add_argument("--output", type=Path, default=DEFAULT_COLLECTION_PATH)
     parser.add_argument("--sample", type=int, default=0, help="print N collected jobs")
+    parser.add_argument(
+        "--tolerate-source-failures",
+        action="store_true",
+        help=(
+            "write the artifact and return 0 even when a source failed or was "
+            "partial; the TypeScript ingestion pipeline then applies its own "
+            "publishing safeguards"
+        ),
+    )
     args = parser.parse_args(argv)
 
     only = {x.strip().lower().replace(" ", "") for x in args.only.split(",")} if args.only else None
@@ -638,12 +647,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     failed = [result for result in results if result.status == "failed"]
     partial = [result for result in results if result.status == "partial"]
-    if failed or partial:
+    if (failed or partial) and not args.tolerate_source_failures:
         print(
             f"\n{len(failed)} source(s) failed and {len(partial)} source(s) were partial.",
             file=sys.stderr,
         )
         return 1
+    if failed or partial:
+        print(
+            f"\n{len(failed)} source(s) failed and {len(partial)} source(s) were partial; "
+            "the artifact records their statuses.",
+            file=sys.stderr,
+        )
     if not artifact["jobs"]:
         print("\nNo jobs were collected.", file=sys.stderr)
         return 1

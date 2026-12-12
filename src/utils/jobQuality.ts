@@ -35,6 +35,15 @@ const VALID_SOURCES: JobSource[] = [
   "workable",
   "personio",
   "teamtailor",
+  "recruitee",
+  "smartrecruiters",
+  "remotive",
+  "remoteok",
+  "weworkremotely",
+  "jobicy",
+  "himalayas",
+  "adzuna",
+  "usajobs",
 ];
 
 const VALID_WORKPLACE_TYPES: WorkplaceType[] = [
@@ -295,6 +304,38 @@ function normalizeLocations(
   return normalized;
 }
 
+function normalizeTags(
+  tags: unknown,
+  warnings: string[]
+): string[] | undefined {
+  if (tags === undefined) return undefined;
+
+  if (!Array.isArray(tags)) {
+    warnings.push("Invalid tags field removed.");
+    return undefined;
+  }
+
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+
+  for (const tag of tags) {
+    if (!isNonEmptyString(tag)) {
+      warnings.push("Invalid tag entry removed.");
+      continue;
+    }
+
+    const trimmed = tag.trim().slice(0, 80);
+    const key = trimmed.toLowerCase();
+
+    if (seen.has(key)) continue;
+
+    seen.add(key);
+    normalized.push(trimmed);
+  }
+
+  return normalized;
+}
+
 function normalizeOfficeLocations(
   officeLocations: unknown,
   warnings: string[]
@@ -397,6 +438,8 @@ function normalizeJob(
     warnings
   );
 
+  const tags = normalizeTags(value.tags, warnings);
+
   const description = typeof value.description === "string"
     ? value.description.trim()
     : "";
@@ -447,6 +490,7 @@ function normalizeJob(
     location,
     locations,
     officeLocations,
+    tags,
     workplaceType,
     employmentType,
     department,

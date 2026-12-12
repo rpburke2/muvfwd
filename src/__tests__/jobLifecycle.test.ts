@@ -237,6 +237,52 @@ describe("reconcileJobLifecycle", () => {
     );
   });
 
+  it("does not age or retire absent listings on a sampled board", () => {
+    const observed = makeJob({
+      externalId: "100",
+      firstSeenAt: "2026-12-01T00:00:00Z",
+      lastVerifiedAt: "2026-12-01T00:00:00Z",
+    });
+    const absent = makeJob({
+      externalId: "200",
+      title: "Data Engineer",
+      firstSeenAt: "2026-12-01T00:00:00Z",
+      lastVerifiedAt: "2026-12-01T00:00:00Z",
+    });
+    const initial = createInitialJobLifecycleState(
+      [observed, absent],
+      "2026-12-01T00:00:00Z",
+    );
+
+    const next = reconcileJobLifecycle(
+      initial,
+      [observed],
+      [
+        {
+          id: "greenhouse:acme",
+          source: "greenhouse",
+          complete: false,
+        },
+      ],
+      "2026-12-02T00:00:00Z",
+    );
+
+    const absentRecord = next.records.find(
+      (record) => record.externalId === "200",
+    );
+
+    assert.equal(absentRecord?.status, "active");
+    assert.equal(absentRecord?.consecutiveMisses, 0);
+    assert.equal(absentRecord?.firstMissingAt, undefined);
+    assert.equal(absentRecord?.lastSeenAt, "2026-12-01T00:00:00Z");
+
+    const observedRecord = next.records.find(
+      (record) => record.externalId === "100",
+    );
+    assert.equal(observedRecord?.status, "active");
+    assert.equal(observedRecord?.lastSeenAt, "2026-12-02T00:00:00Z");
+  });
+
   it("requires BOTH >= 3 consecutive misses AND >= 14 days elapsed to retire", () => {
     const boards: SuccessfulBoard[] = [
       { id: "greenhouse:acme", source: "greenhouse" },

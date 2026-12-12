@@ -7,6 +7,9 @@ import { fetchLeverJobs } from "../connectors/lever.js";
 
 export type ConnectedSource = "greenhouse" | "lever" | "ashby";
 
+export type SourceOrigin = "native" | "python-artifact";
+export type SourceCoverage = "complete" | "sampled";
+
 export interface SourceConfig {
   id: string;
   name: string;
@@ -14,6 +17,19 @@ export interface SourceConfig {
   boardToken: string;
   outputFile: string;
   fetchJobs: () => Promise<Job[]>;
+
+  // Connector boards are trusted to report the full board. Python artifact
+  // boards carry the collector's coverage decision. `sampled` boards contribute
+  // observed jobs but must never close listings by absence.
+  origin?: SourceOrigin;
+  coverage?: SourceCoverage;
+  artifactStatus?: "success" | "empty" | "partial" | "failed" | "skipped";
+  artifactErrors?: Array<{
+    scope?: string;
+    type?: string;
+    message?: string;
+  }>;
+  artifactWarnings?: string[];
 }
 
 interface SourceDefinition {
@@ -123,9 +139,39 @@ const CONNECTED_SOURCES = new Set<Job["source"]>([
   "ashby",
 ]);
 
+// Sources that may arrive through the validated Python artifact. Keeping this
+// list separate means a native SourceConfig cannot silently claim a connector
+// that does not exist.
+const ARTIFACT_SOURCES = new Set<Job["source"]>([
+  "greenhouse",
+  "lever",
+  "ashby",
+  "workable",
+  "personio",
+  "teamtailor",
+  "recruitee",
+  "smartrecruiters",
+  "remotive",
+  "remoteok",
+  "weworkremotely",
+  "jobicy",
+  "himalayas",
+  "adzuna",
+  "usajobs",
+]);
+
 // Lowercase-only tokens prevent collisions on case-insensitive filesystems.
 const BOARD_TOKEN_PATTERN = /^[a-z0-9_-]+$/;
 const OUTPUT_FILE_PATTERN = /^[a-z0-9_-]+\.json$/;
+
+export function isKnownJobSource(
+  value: unknown,
+): value is Job["source"] {
+  return (
+    typeof value === "string" &&
+    ARTIFACT_SOURCES.has(value as Job["source"])
+  );
+}
 
 /**
  * Validate static source configuration before any network work starts.
@@ -149,7 +195,13 @@ export function validateSourceRegistry(
       errors.push(`${label}: company name is required.`);
     }
 
-    if (!CONNECTED_SOURCES.has(config.source)) {
+    if (config.origin === "python-artifact") {
+      if (!ARTIFACT_SOURCES.has(config.source)) {
+        errors.push(
+          `${label}: source "${String(config.source)}" is not supported by the artifact adapter.`,
+        );
+      }
+    } else if (!CONNECTED_SOURCES.has(config.source)) {
       errors.push(
         `${label}: source "${String(config.source)}" has no connector.`,
       );

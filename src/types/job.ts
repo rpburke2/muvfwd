@@ -4,7 +4,16 @@
   | "ashby"
   | "workable"
   | "personio"
-  | "teamtailor";
+  | "teamtailor"
+  | "recruitee"
+  | "smartrecruiters"
+  | "remotive"
+  | "remoteok"
+  | "weworkremotely"
+  | "jobicy"
+  | "himalayas"
+  | "adzuna"
+  | "usajobs";
 
 export type WorkplaceType =
   | "remote"
@@ -81,6 +90,10 @@ export interface Job {
 
   requisitionId?: string;
   applicationDeadline?: string;
+
+  // Provider-supplied tags (departments, categories, skills). Untrusted input;
+  // used only as plain text for display/filter suggestions.
+  tags?: string[];
 
   // Added by the MuvFwd relevance-classification layer.
   careerArea?: CareerArea;

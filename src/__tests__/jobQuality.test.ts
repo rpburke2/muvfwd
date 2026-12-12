@@ -291,4 +291,35 @@ describe("checkJobQuality", () => {
       undefined,
     );
   });
+
+  it("normalizes provider tags and removes invalid or duplicate entries", () => {
+    const report = checkJobQuality([
+      makeRawJob({
+        id: "tags-1",
+        externalId: "t-1",
+        tags: [" Python ", "TypeScript", "python", "", 42, "AWS"],
+      }),
+      makeRawJob({
+        id: "tags-2",
+        externalId: "t-2",
+        tags: "not-a-list",
+      }),
+    ]);
+
+    assert.equal(report.rejected.length, 0);
+    assert.deepEqual(report.accepted[0].tags, [
+      "Python",
+      "TypeScript",
+      "AWS",
+    ]);
+    assert.equal(report.accepted[1].tags, undefined);
+
+    const warnings = report.warnings.find((w) => w.jobId === "tags-1");
+    assert.ok(warnings);
+    assert.ok(warnings.warnings.includes("Invalid tag entry removed."));
+
+    const invalidField = report.warnings.find((w) => w.jobId === "tags-2");
+    assert.ok(invalidField);
+    assert.ok(invalidField.warnings.includes("Invalid tags field removed."));
+  });
 });

@@ -17,12 +17,22 @@ import type {
 } from "../types/jobLifecycle.js";
 
 import { checkJobQuality } from "../utils/jobQuality.js";
+import { getUnsafeFeedReduction } from "../utils/feedGuard.js";
 
-import type { SourceConfig } from "./sourceConfig.js";
+import type {
+  SourceConfig,
+  SourceCoverage,
+} from "./sourceConfig.js";
 import {
   SOURCES,
+  isKnownJobSource,
   validateSourceRegistry,
 } from "./sourceConfig.js";
+
+import {
+  buildArtifactSourceConfigs,
+  loadCollectionArtifact,
+} from "./collectionArtifact.js";
 
 import {
   createInitialJobLifecycleState,
@@ -36,6 +46,7 @@ interface SourceResult {
   source: Job["source"];
   jobs: Job[];
   updated: boolean;
+  coverage: SourceCoverage;
   retrieved: number;
   accepted: number;
   rejected: number;
@@ -43,6 +54,7 @@ interface SourceResult {
   added: number;
   changed: number;
   retained: number;
+  warnings: string[];
   error?: string;
 }
 
@@ -72,6 +84,24 @@ const LIFECYCLE_FILE = resolve(
   STATE_DIRECTORY,
   "job-lifecycle.json",
 );
+
+const COLLECTION_ARTIFACT_FILE = resolve(
+  process.env.MUVFWD_ARTIFACT_PATH ??
+    resolve(OUTPUT_DIRECTORY, "collection-artifact.json"),
+);
+
+const REQUIRE_COLLECTION_ARTIFACT =
+  process.env.MUVFWD_REQUIRE_ARTIFACT === "1";
+
+const ARTIFACT_MAX_AGE_HOURS = (() => {
+  const configured = Number(
+    process.env.MUVFWD_ARTIFACT_MAX_AGE_HOURS ?? "48",
+  );
+
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : 48;
+})();
 
 // A sudden reduction of this size requires investigation.
 const MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK = 20;
@@ -216,8 +246,20 @@ function validateLifecycleRecord(
 
   const board = validBoards.get(value.sourceBoardId);
 
-  if (!board || value.source !== board.source) {
-    return false;
+  if (board) {
+    if (value.source !== board.source) {
+      return false;
+    }
+  } else {
+    // Historical Python-artifact boards may be absent from this run when the
+    // artifact is missing or temporarily stale. Keep their last known records
+    // valid, but require a structurally valid known source and board prefix.
+    if (
+      !isKnownJobSource(value.source) ||
+      !value.sourceBoardId.startsWith(`${value.source}:`)
+    ) {
+      return false;
+    }
   }
 
   if (
@@ -295,9 +337,9 @@ function validateLifecycleRecord(
   return true;
 }
 
-async function readLifecycleState(): Promise<
-  JobLifecycleState | null
-> {
+async function readLifecycleState(
+  validBoards: Map<string, SourceConfig>,
+): Promise<JobLifecycleState | null> {
   let data: unknown;
 
   try {
@@ -321,10 +363,6 @@ async function readLifecycleState(): Promise<
       "No ingestion files will be updated.",
     );
   }
-
-  const validBoards = new Map(
-    SOURCES.map((config) => [config.id, config]),
-  );
 
   const records: JobLifecycleRecord[] = [];
   const seenKeys = new Set<string>();
@@ -377,26 +415,21 @@ function validateFeedSize(
   previousJobs: Job[],
   fetchedCount: number,
 ): void {
-  const previousCount = previousJobs.length;
-  const reduction = previousCount - fetchedCount;
+  const unsafe = getUnsafeFeedReduction(
+    previousJobs.length,
+    fetchedCount,
+    {
+      minimumPreviousJobs: MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK,
+      minimumAbsoluteDrop: MINIMUM_ABSOLUTE_FEED_DROP,
+      maxDropRatio: MAX_ALLOWED_FEED_DROP_RATIO,
+    },
+  );
 
-  if (
-    previousCount < MINIMUM_PREVIOUS_JOBS_FOR_DROP_CHECK
-  ) {
-    return;
-  }
-
-  const reductionRatio = reduction / previousCount;
-
-  if (
-    reduction > 0 &&
-    reduction >= MINIMUM_ABSOLUTE_FEED_DROP &&
-    reductionRatio > MAX_ALLOWED_FEED_DROP_RATIO
-  ) {
+  if (unsafe) {
     throw new Error(
       `Suspicious feed reduction for ${config.name}. ` +
-      `Previous: ${previousCount}, fetched: ${fetchedCount}, ` +
-      `reduction: ${Math.round(reductionRatio * 100)}%. ` +
+      `Previous: ${previousJobs.length}, fetched: ${fetchedCount}, ` +
+      `reduction: ${Math.round(unsafe.reductionRatio * 100)}%. ` +
       "Manual investigation is required. Previous data will be preserved.",
     );
   }
@@ -434,6 +467,7 @@ async function processSource(
     source: config.source,
     jobs: previousFeedJobs,
     updated: false,
+    coverage: config.coverage ?? "complete",
     retrieved: 0,
     accepted: 0,
     rejected: 0,
@@ -441,7 +475,48 @@ async function processSource(
     added: 0,
     changed: 0,
     retained: 0,
+    warnings: [...(config.artifactWarnings ?? [])],
   };
+
+  if (config.artifactStatus === "failed") {
+    const reason =
+      config.artifactErrors
+        ?.map((error) => error.message)
+        .filter(Boolean)
+        .join("; ") || "Python collector reported a failed source.";
+
+    console.error("  Source status: FAILED");
+    console.error(`  Reason: ${reason}`);
+    console.log(
+      `  Preserving previous feed records: ${previousFeedJobs.length}`,
+    );
+
+    return {
+      ...baseResult,
+      error: reason,
+    };
+  }
+
+  if (config.artifactStatus === "empty") {
+    baseResult.retrieved = 0;
+
+    if (baseResult.coverage === "complete") {
+      // A fully-read empty board is a successful empty observation. Prior
+      // listings are still retained by the normal miss/grace lifecycle policy;
+      // they are never deleted merely because one refresh saw no jobs.
+      baseResult.updated = true;
+      baseResult.jobs = [];
+      console.log("  Source status: successful empty board");
+      return baseResult;
+    }
+
+    // A sampled empty observation cannot prove absence.
+    console.log(
+      "  Source status: sampled empty; preserving previous feed records",
+    );
+
+    return baseResult;
+  }
 
   try {
     const fetchedJobs = await config.fetchJobs();
@@ -499,22 +574,60 @@ async function processSource(
     console.log(`  Duplicates: ${qualityReport.duplicates.length}`);
     console.log(`  Warnings: ${qualityReport.warnings.length}`);
 
+    for (const warning of baseResult.warnings) {
+      console.warn(`  Warning: ${warning}`);
+    }
+
     if (
       qualityReport.rejected.length > 0 ||
       qualityReport.duplicates.length > 0
     ) {
-      throw new Error(
-        "Feed failed quality validation. " +
+      if (config.origin !== "python-artifact") {
+        throw new Error(
+          "Feed failed quality validation. " +
+          `Rejected: ${qualityReport.rejected.length}, ` +
+          `duplicates: ${qualityReport.duplicates.length}.`,
+        );
+      }
+
+      if (qualityReport.accepted.length === 0) {
+        throw new Error(
+          "Every artifact record failed quality validation. " +
+          "Previous data will be preserved.",
+        );
+      }
+
+      baseResult.coverage = "sampled";
+      baseResult.warnings.push(
+        `Artifact feed contained rejected/duplicate records. ` +
         `Rejected: ${qualityReport.rejected.length}, ` +
         `duplicates: ${qualityReport.duplicates.length}.`,
       );
     }
 
-    validateFeedSize(
-      config,
-      previousFeedJobs,
-      qualityReport.accepted.length,
-    );
+    if (config.artifactStatus === "partial") {
+      baseResult.coverage = "sampled";
+      baseResult.warnings.push(
+        "Python collector reported a partial source; " +
+        "observed jobs are imported but incomplete coverage will not close listings.",
+      );
+
+      for (const error of config.artifactErrors ?? []) {
+        if (error.message) {
+          baseResult.warnings.push(`Collector: ${error.message}`);
+        }
+      }
+    }
+
+    // A sampled board cannot prove absence, so feed-size drop checks only apply
+    // to boards that claim complete coverage.
+    if (baseResult.coverage === "complete") {
+      validateFeedSize(
+        config,
+        previousFeedJobs,
+        qualityReport.accepted.length,
+      );
+    }
 
     if (
       qualityReport.accepted.length === 0 &&
@@ -541,7 +654,13 @@ async function processSource(
       return {
         ...job,
         firstSeenAt: previous?.firstSeenAt ?? job.firstSeenAt,
-        lastVerifiedAt: verifiedAt,
+        // Artifact jobs keep the collector's provider-read time so the UI's
+        // "Source checked" value does not overstate freshness. Native
+        // connectors were read now, so they use the ingestion timestamp.
+        lastVerifiedAt:
+          config.origin === "python-artifact"
+            ? job.lastVerifiedAt
+            : verifiedAt,
       };
     });
 
@@ -577,7 +696,9 @@ async function processSource(
     console.log(`  Added: ${baseResult.added}`);
     console.log(`  Updated: ${baseResult.changed}`);
     console.log(`  Unchanged: ${baseResult.retained}`);
-    console.log("  Source status: successful");
+    console.log(
+      `  Source status: ${baseResult.coverage === "complete" ? "successful" : "sampled"}`,
+    );
 
     return baseResult;
   } catch (error: unknown) {
@@ -825,7 +946,65 @@ function countLifecycleTransitions(
 async function main(): Promise<void> {
   console.log("\nMuvFwd multi-source ingestion starting...\n");
 
-  const sourceErrors = validateSourceRegistry(SOURCES);
+  await mkdir(OUTPUT_DIRECTORY, { recursive: true });
+  await mkdir(STATE_DIRECTORY, { recursive: true });
+
+  const nativeBoardIds = new Set(SOURCES.map((config) => config.id));
+  const artifactLoad = await loadCollectionArtifact(
+    COLLECTION_ARTIFACT_FILE,
+    {
+      maxAgeMs: ARTIFACT_MAX_AGE_HOURS * 60 * 60 * 1000,
+    },
+  );
+
+  let artifactConfigs: SourceConfig[] = [];
+
+  if (artifactLoad.status === "loaded" && artifactLoad.artifact) {
+    const artifactBoards = buildArtifactSourceConfigs(
+      artifactLoad.artifact,
+      nativeBoardIds,
+    );
+
+    artifactConfigs = artifactBoards.configs;
+
+    console.log(
+      `Loaded Python collection artifact: ${artifactConfigs.length} board(s), ` +
+      `${artifactLoad.artifact.jobs.length} job(s), generated ` +
+      `${artifactLoad.artifact.generatedAt}.`,
+    );
+
+    for (const warning of artifactBoards.warnings) {
+      console.warn(`Artifact note: ${warning}`);
+    }
+
+    if (artifactBoards.errors.length > 0) {
+      throw new Error(
+        "Python collection artifact contains failed or partial sources that " +
+        "cannot be imported safely:\n" +
+        artifactBoards.errors.join("\n") +
+        "\nIngestion was stopped before writing any files.",
+      );
+    }
+  } else {
+    console.warn(
+      `Python collection artifact was not imported (${artifactLoad.status}): ` +
+      `${artifactLoad.error ?? artifactLoad.warnings.join(" ")}`,
+    );
+
+    if (REQUIRE_COLLECTION_ARTIFACT) {
+      throw new Error(
+        "A usable Python collection artifact is required in this environment. " +
+        "Ingestion was stopped before writing any files.",
+      );
+    }
+  }
+
+  const sources: readonly SourceConfig[] = [
+    ...SOURCES,
+    ...artifactConfigs,
+  ];
+
+  const sourceErrors = validateSourceRegistry(sources);
 
   if (sourceErrors.length > 0) {
     throw new Error(
@@ -834,10 +1013,11 @@ async function main(): Promise<void> {
     );
   }
 
-  await mkdir(OUTPUT_DIRECTORY, { recursive: true });
-  await mkdir(STATE_DIRECTORY, { recursive: true });
+  const validBoards = new Map(
+    sources.map((config) => [config.id, config]),
+  );
 
-  let lifecycleState = await readLifecycleState();
+  let lifecycleState = await readLifecycleState(validBoards);
 
   if (lifecycleState) {
     console.log(
@@ -850,7 +1030,7 @@ async function main(): Promise<void> {
 
     const previousSnapshots: Job[] = [];
 
-    for (const config of SOURCES) {
+    for (const config of sources) {
       const filePath = resolve(
         OUTPUT_DIRECTORY,
         config.outputFile,
@@ -876,7 +1056,7 @@ async function main(): Promise<void> {
   const previousFeedJobsByBoard = new Map<string, Job[]>();
   const historicalJobsByBoard = new Map<string, Job[]>();
 
-  for (const config of SOURCES) {
+  for (const config of sources) {
     previousFeedJobsByBoard.set(
       config.id,
       getBoardJobsFromLifecycle(
@@ -898,7 +1078,7 @@ async function main(): Promise<void> {
 
   const results: SourceResult[] = [];
 
-  for (const config of SOURCES) {
+  for (const config of sources) {
     const result = await processSource(
       config,
       previousFeedJobsByBoard.get(config.id) ?? [],
@@ -913,6 +1093,7 @@ async function main(): Promise<void> {
     .map((result) => ({
       id: result.boardId,
       source: result.source,
+      complete: result.coverage === "complete",
     }));
 
   if (successfulBoards.length === 0) {
@@ -958,7 +1139,7 @@ async function main(): Promise<void> {
   const pendingFiles: PendingFile[] = [];
 
   // Individual snapshots contain the last successful feed only.
-  for (const config of SOURCES) {
+  for (const config of sources) {
     const result = results.find(
       (item) => item.boardId === config.id,
     );
@@ -1073,7 +1254,7 @@ async function main(): Promise<void> {
   );
 
   console.log("\n--- OVERALL SUMMARY ---");
-  console.log(`Successful boards: ${successfulBoards.length}/${SOURCES.length}`);
+  console.log(`Successful boards: ${successfulBoards.length}/${sources.length}`);
   console.log(`Added jobs: ${addedCount}`);
   console.log(`Updated jobs: ${updatedCount}`);
   console.log(`Unchanged jobs: ${retainedCount}`);
@@ -1087,7 +1268,7 @@ async function main(): Promise<void> {
   console.log(`Combined dataset: ${COMBINED_OUTPUT_FILE}`);
 
   const failedSources = results.filter(
-    (result) => !result.updated,
+    (result) => !result.updated && Boolean(result.error),
   );
 
   if (failedSources.length > 0) {

@@ -13,6 +13,11 @@ export const LIFECYCLE_POLICY = {
 export interface SuccessfulBoard {
   id: string;
   source: Job["source"];
+
+  // A sampled board only proves that the returned jobs exist. It cannot prove
+  // that an absent job is gone, so sampled absence must not increment misses.
+  // Native connector boards and fully-read artifact boards default to complete.
+  complete?: boolean;
 }
 
 function parseTimestamp(value: string, field: string): number {
@@ -392,6 +397,12 @@ export function reconcileJobLifecycle(
       });
 
       fetchedJobs.delete(jobKey);
+      continue;
+    }
+
+    // A sampled board never proves absence. Keep the last observation without
+    // accumulating misses or retiring anything.
+    if (board.complete === false) {
       continue;
     }
 
