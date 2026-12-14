@@ -35,6 +35,7 @@ from artifact import (
     DEFAULT_COLLECTION_PATH,
     REQUIRED_JOB_FIELDS,
     SCHEMA_VERSION,
+    job_identity,
     utc_now,
     validate_artifact,
     write_json_atomically,
@@ -187,6 +188,107 @@ def _validate_source_jobs(
     return valid, warnings
 
 
+_JOB_COMPLETENESS_FIELDS = (
+    "externalId",
+    "title",
+    "company",
+    "url",
+    "applicationUrl",
+    "location",
+    "description",
+    "workplaceType",
+    "employmentType",
+    "salaryCurrency",
+    "department",
+    "postedAt",
+    "updatedAt",
+)
+
+
+def _job_completeness(job: dict) -> tuple[int, int]:
+    """Rank duplicate records by how much usable information they carry."""
+    populated = sum(
+        1
+        for field in _JOB_COMPLETENESS_FIELDS
+        if isinstance(job.get(field), str) and job[field].strip()
+    )
+    populated += sum(
+        1
+        for field in ("salaryMin", "salaryMax")
+        if isinstance(job.get(field), (int, float))
+        and not isinstance(job.get(field), bool)
+    )
+    tags = job.get("tags")
+    if isinstance(tags, list):
+        populated += sum(
+            1 for tag in tags if isinstance(tag, str) and tag.strip()
+        )
+    description = job.get("description")
+    return (populated, len(description) if isinstance(description, str) else 0)
+
+
+def _deduplicate_jobs(jobs: Iterable[dict]) -> list[dict]:
+    """Keep one record per job identity, retaining the most complete one.
+
+    ``artifact.job_identity`` matches the TypeScript validator exactly. The
+    first-seen position is preserved and ties keep the earlier record, so the
+    result is deterministic.
+    """
+    kept: list[dict] = []
+    positions: dict[str, int] = {}
+
+    for job in jobs:
+        identity = job_identity(job)
+        if identity is None:
+            kept.append(job)
+            continue
+
+        position = positions.get(identity)
+        if position is None:
+            positions[identity] = len(kept)
+            kept.append(job)
+        elif _job_completeness(job) > _job_completeness(kept[position]):
+            kept[position] = job
+
+    return kept
+
+
+def _deduplicate_results(
+    results: Sequence[CollectionResult],
+) -> list[CollectionResult]:
+    """Collapse repeated job identities across every collection result.
+
+    Identity includes the source board id, so records from different boards can
+    never collapse into each other. A duplicate is kept in the result where it
+    was first seen and upgraded in place when a later copy is more complete.
+    """
+    positions: dict[str, tuple[int, int]] = {}
+    collected: list[list[dict]] = [[] for _ in results]
+
+    for result_index, result in enumerate(results):
+        for job in result.jobs:
+            identity = job_identity(job)
+            if identity is None:
+                collected[result_index].append(job)
+                continue
+
+            position = positions.get(identity)
+            if position is None:
+                positions[identity] = (result_index, len(collected[result_index]))
+                collected[result_index].append(job)
+                continue
+
+            existing_result, existing_index = position
+            existing = collected[existing_result][existing_index]
+            if _job_completeness(job) > _job_completeness(existing):
+                collected[existing_result][existing_index] = job
+
+    return [
+        replace(result, jobs=jobs)
+        for result, jobs in zip(results, collected)
+    ]
+
+
 def _result_status(
     status: str,
     jobs: list[dict],
@@ -230,6 +332,7 @@ def collect_board(board: sources.Board) -> CollectionResult:
         board.name,
     )
     warnings.extend(job_warnings)
+    valid_jobs = _deduplicate_jobs(valid_jobs)
 
     started_at, finished_at, duration_ms = _finished(started_at, started_perf)
     status = _result_status(status, valid_jobs, errors, warnings)
@@ -311,6 +414,7 @@ def collect_company(row: dict) -> CollectionResult:
         source_board_name,
     )
     warnings.extend(job_warnings)
+    valid_jobs = _deduplicate_jobs(valid_jobs)
 
     started_at, finished_at, duration_ms = _finished(started_at, started_perf)
     status = _result_status(status, valid_jobs, errors, warnings)
@@ -460,7 +564,7 @@ def collect_sources(
         futures = [pool.submit(collect_board, board) for board in boards]
         futures += [pool.submit(collect_company, row) for row in companies]
         results = [future.result() for future in futures]
-    return _isolate_duplicate_boards(results)
+    return _deduplicate_results(_isolate_duplicate_boards(results))
 
 
 def build_artifact(
@@ -470,6 +574,7 @@ def build_artifact(
 ) -> dict:
     started_at = started_at or utc_now()
     finished_at = finished_at or utc_now()
+    results = _deduplicate_results(results)
 
     artifact = {
         "schemaVersion": SCHEMA_VERSION,

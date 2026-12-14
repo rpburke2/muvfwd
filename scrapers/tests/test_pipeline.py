@@ -645,6 +645,169 @@ class ArtifactTests(unittest.TestCase):
         self.assertTrue(any("startedAt must be an ISO-8601" in error for error in errors))
 
 
+class DeduplicationTests(unittest.TestCase):
+    def test_repeated_identity_keeps_the_most_complete_record(self):
+        sparse = sample_job(
+            "dup-1",
+            description="",
+            location="",
+            tags=[],
+            posted=None,
+            salary_min=None,
+            salary_max=None,
+            raw={},
+        )
+        rich = sample_job(
+            "dup-1",
+            description="A much more complete description of the role.",
+            tags=["Engineering", "Python"],
+            department="Platform",
+        )
+
+        result = run.collect_sources([make_board(lambda: [sparse, rich, sparse])], [])[0]
+        payload = run.build_artifact([result])
+
+        self.assertEqual(len(result.jobs), 1)
+        self.assertEqual(result.jobs[0]["description"], rich["description"])
+        self.assertEqual(result.jobs[0]["department"], "Platform")
+        self.assertEqual(result.jobs[0]["externalId"], "dup-1")
+        self.assertEqual(payload["sourceResults"][0]["jobCount"], 1)
+        self.assertEqual(payload["sourceResults"][0]["fetchedCount"], 3)
+        self.assertEqual(artifact.validate_artifact(payload), [])
+
+    def test_duplicate_tie_keeps_the_first_record_deterministically(self):
+        first = sample_job("dup-2", url="https://example.com/first")
+        second = sample_job("dup-2", url="https://example.com/second")
+
+        result = run.collect_sources([make_board(lambda: [first, second])], [])[0]
+
+        self.assertEqual(len(result.jobs), 1)
+        self.assertEqual(result.jobs[0]["url"], "https://example.com/first")
+
+    def test_duplicate_identity_across_results_keeps_the_most_complete_record(self):
+        now = run.utc_now()
+
+        def result(jobs):
+            return run.CollectionResult(
+                source="test",
+                source_board_id="test:all",
+                source_board_name="Test Board",
+                source_type="job-board",
+                rank=2,
+                full_coverage=False,
+                status="success",
+                started_at=now,
+                finished_at=now,
+                duration_ms=0,
+                fetched_count=len(jobs),
+                jobs=list(jobs),
+            )
+
+        sparse = sample_job("shared", description="")
+        complete = sample_job("shared", description="Complete description of the role.")
+        unique = sample_job("unique")
+
+        deduped = run._deduplicate_results([
+            result([sparse, unique]),
+            result([complete]),
+        ])
+
+        self.assertEqual(len(deduped[0].jobs), 2)
+        self.assertEqual(deduped[0].jobs[0]["description"], complete["description"])
+        self.assertEqual(deduped[0].jobs[1]["externalId"], "unique")
+        self.assertEqual(deduped[1].jobs, [])
+
+    def test_same_provider_id_on_different_boards_is_preserved(self):
+        first = sample_job(
+            "same-id",
+            source="test",
+            board_id="test:all",
+            board_name="Test Board",
+        )
+        second = sample_job(
+            "same-id",
+            source="other",
+            board_id="other:all",
+            board_name="Other",
+        )
+
+        results = run.collect_sources([
+            make_board(lambda: [first], key="test", name="Test Board"),
+            make_board(lambda: [second], key="other", name="Other"),
+        ], [])
+        payload = run.build_artifact(results)
+
+        self.assertEqual(len(payload["jobs"]), 2)
+        self.assertEqual(
+            {job["sourceBoardId"] for job in payload["jobs"]},
+            {"test:all", "other:all"},
+        )
+        self.assertEqual(artifact.validate_artifact(payload), [])
+
+    def test_weworkremotely_overlapping_feeds_are_deduplicated(self):
+        item = (
+            b"<item><title>Acme: Senior Python Developer</title>"
+            b"<link>https://wwr/dup</link><guid>wwr-dup</guid>"
+            b"<region>Anywhere</region>"
+            b"<pubDate>Mon, 07 Dec 2026 10:00:00 +0000</pubDate>"
+            b"<description>&lt;p&gt;Hi&lt;/p&gt;</description></item>"
+        )
+        rss = b"<rss><channel>" + item + b"</channel></rss>"
+        board = make_board(
+            sources.weworkremotely,
+            key="weworkremotely",
+            name="We Work Remotely",
+        )
+
+        with mock.patch.object(sources, "WWR_FEEDS", ["one", "two"]), \
+                mock.patch.object(sources, "get", side_effect=[
+                    FakeResponse(content=rss),
+                    FakeResponse(content=rss),
+                ]):
+            results = run.collect_sources([board], [])
+            payload = run.build_artifact(results)
+
+        self.assertEqual(len(results[0].jobs), 1)
+        self.assertEqual(payload["sourceResults"][0]["jobCount"], 1)
+        self.assertEqual(payload["sourceResults"][0]["fetchedCount"], 2)
+        self.assertEqual(artifact.validate_artifact(payload), [])
+
+    def test_himalayas_overlapping_pages_are_deduplicated(self):
+        job = {
+            "guid": "himalayas-dup",
+            "title": "Engineer",
+            "companyName": "Acme",
+            "applicationLink": "https://himalayas/dup",
+            "description": "Build reliable systems.",
+        }
+        board = make_board(sources.himalayas, key="himalayas", name="Himalayas")
+
+        with mock.patch.object(
+            sources,
+            "get_json",
+            return_value={"jobs": [job] * 20},
+        ):
+            results = run.collect_sources([board], [])
+            payload = run.build_artifact(results)
+
+        self.assertEqual(len(results[0].jobs), 1)
+        self.assertEqual(results[0].fetched_count, 200)
+        self.assertEqual(payload["sourceResults"][0]["jobCount"], 1)
+        self.assertEqual(len(payload["jobs"]), 1)
+        self.assertEqual(artifact.validate_artifact(payload), [])
+
+    def test_validate_artifact_rejects_duplicate_job_identities(self):
+        payload = run.build_artifact(
+            run.collect_sources([make_board(lambda: [sample_job()])], [])
+        )
+        payload["jobs"].append(dict(payload["jobs"][0]))
+        payload["sourceResults"][0]["jobCount"] = 2
+
+        errors = artifact.validate_artifact(payload)
+
+        self.assertTrue(any("duplicates job identity" in error for error in errors))
+
+
 class SourceParserTests(unittest.TestCase):
     def test_greenhouse_preserves_provider_identity(self):
         payload = {"jobs": [{

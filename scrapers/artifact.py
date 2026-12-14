@@ -152,6 +152,22 @@ def is_iso_timestamp(value: Any) -> bool:
     return parsed.tzinfo is not None
 
 
+def job_identity(job: dict) -> str | None:
+    """Return the identity the TypeScript artifact validator compares, or None.
+
+    The TypeScript validator only de-duplicates jobs whose ``sourceBoardId`` and
+    ``externalId`` are non-empty strings, so mirror that exactly and let job-level
+    validation report any missing identity separately.
+    """
+    board_id = job.get("sourceBoardId")
+    external_id = job.get("externalId")
+    if not isinstance(board_id, str) or not board_id.strip():
+        return None
+    if not isinstance(external_id, str) or not external_id.strip():
+        return None
+    return f"{job.get('source')}:{board_id}:{external_id}"
+
+
 def validate_artifact(payload: Any) -> list[str]:
     """Return human-readable validation errors for a collection artifact."""
     errors: list[str] = []
@@ -301,6 +317,8 @@ def validate_artifact(payload: Any) -> list[str]:
         errors.append("jobs must be a list.")
         jobs = []
 
+    seen_job_identities: set[str] = set()
+
     for index, job in enumerate(jobs):
         label = f"jobs[{index}]"
         if not isinstance(job, dict):
@@ -362,6 +380,12 @@ def validate_artifact(payload: Any) -> list[str]:
             errors.append(f"{label}.tags must be a list.")
         if "raw" in job and not isinstance(job["raw"], dict):
             errors.append(f"{label}.raw must be an object.")
+
+        identity = job_identity(job)
+        if identity is not None:
+            if identity in seen_job_identities:
+                errors.append(f"{label} duplicates job identity {identity}.")
+            seen_job_identities.add(identity)
 
     job_counts = Counter(
         job["sourceBoardId"]
