@@ -41,6 +41,7 @@ import {
 } from "./utils/jobFreshness.js";
 
 import { getSafeExternalUrl } from "./utils/safeExternalUrl.js";
+import { getRequiredSourceAttribution } from "./utils/sourceAttribution.js";
 
 import {
   DEFAULT_PAGE_SIZE,
@@ -100,7 +101,6 @@ const sourceFilters: { value: JobSource; label: string }[] = [
   { value: "workable", label: "Workable" },
   { value: "recruitee", label: "Recruitee" },
   { value: "smartrecruiters", label: "SmartRecruiters" },
-  { value: "remotive", label: "Remotive" },
   { value: "remoteok", label: "RemoteOK" },
   { value: "weworkremotely", label: "We Work Remotely" },
   { value: "jobicy", label: "Jobicy" },
@@ -2153,6 +2153,15 @@ function App() {
                   job.applicationUrl
                 );
 
+                // Only feeds whose published terms explicitly require a
+                // visible credit get one. Direct employer boards have no
+                // card-level attribution requirement.
+                const sourceAttribution =
+                  getRequiredSourceAttribution(job);
+                const sourceAttributionUrl = sourceAttribution
+                  ? getSafeExternalUrl(sourceAttribution.href)
+                  : null;
+
                 return (
                   <article className="job-card" key={job.id}>
                     <div
@@ -2199,9 +2208,23 @@ function App() {
 
                       <div className="job-verification">
                         {formatVerifiedDate(job.lastVerifiedAt)}
-                        {" · "}
-                        {job.source.charAt(0).toUpperCase() +
-                          job.source.slice(1)}
+                        {sourceAttribution ? (
+                          <>
+                            {" · Source: "}
+                            {sourceAttributionUrl ? (
+                              <a
+                                className="job-source-link"
+                                href={sourceAttributionUrl}
+                                target="_blank"
+                                rel="noopener"
+                              >
+                                {sourceAttribution.label}
+                              </a>
+                            ) : (
+                              sourceAttribution.label
+                            )}
+                          </>
+                        ) : null}
                       </div>
                     </div>
 

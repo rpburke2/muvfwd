@@ -281,6 +281,9 @@ def _record_error(source, dropped):
 # ---------- job boards ----------
 
 def remotive():
+    """Blocked by compliance: Remotive's API terms prohibit submitting its jobs
+    to third-party sites. The fetcher is kept for reference only; it is not in
+    ``BOARDS`` and re-enabling it requires a new compliance review."""
     data = get_json("https://remotive.com/api/remote-jobs")
     records = _response_items(data, "jobs", "Remotive")
     jobs, dropped = _parse_records(
@@ -681,7 +684,10 @@ class Board:
 
 
 BOARDS = [
-    Board("remotive", "Remotive", remotive, every_hours=12),
+    # Remotive is intentionally absent: its API terms prohibit submitting its
+    # jobs to third-party sites, and config/source-compliance.json marks it
+    # "prohibited". Both the collector and the TypeScript registry enforce that
+    # record, so re-adding this Board would still not collect.
     Board("remoteok", "RemoteOK", remoteok, every_hours=6),
     Board("weworkremotely", "We Work Remotely", weworkremotely, every_hours=6),
     Board("jobicy", "Jobicy", jobicy, every_hours=12),

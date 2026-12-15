@@ -1006,6 +1006,17 @@
   line-height: 1.5;
 }
 
+.job-source-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.job-source-link:hover {
+  color: var(--text);
+}
+
 .job-salary {
   color: var(--muted);
   font-size: 10px;

@@ -41,11 +41,17 @@ USAJOBS_API_KEY=...        # optional
 USAJOBS_EMAIL=...          # optional
 ```
 
+A source is only collected when `config/source-compliance.json` marks it
+`approved`. Prohibited, unresolved, or unreviewed boards are skipped before any
+request is made, and a working connector does not activate a source. See
+[`SOURCE_COMPLIANCE.md`](../SOURCE_COMPLIANCE.md) for the review process and the
+current decisions.
+
 Useful options:
 
 ```sh
 python run.py --dry-run
-python run.py --only remotive,jobicy
+python run.py --only jobicy,remoteok
 python run.py --only companies
 python run.py --scheduled
 python run.py --limit-companies 3

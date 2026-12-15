@@ -1,14 +1,24 @@
-"""Find more companies to track, using only local collection artifacts.
+"""Propose employer boards from companies already seen in aggregator feeds.
 
-The collector records Adzuna jobs. This script reads that artifact, finds company
-names that keep appearing, guesses which public hiring platform each company
-uses, and writes a local candidate artifact for manual review. It never writes
-to Supabase and never enables a company automatically.
+The collector records every aggregator and company board in a versioned
+artifact. This script reads that artifact, finds companies that only appear via
+aggregators, resolves their official careers page and ATS board identity using
+:mod:`ats_discovery`, and writes an auditable candidate artifact for human
+review.
+
+Rules:
+
+* It never writes ``companies.json`` and never activates a board.
+* It de-duplicates against the production feed and the local registry, so a
+  company that already has a direct board is not proposed again.
+* Every candidate carries the evidence used to identify it, including the
+  probe attempts and the board's self-reported name.
+* ATS identifiers come from a provider response or a link the employer
+  published on its own careers page. They are never invented.
 
     python discover.py
-    python discover.py --input output/collection-artifact.json
-    python discover.py --output output/discovery-candidates.json
-    python discover.py --limit 60 --min-jobs 2 --dry-run
+    python discover.py --input output/collection-artifact.json --min-jobs 5
+    python discover.py --limit 48 --plan --dry-run
 
 The default output is ``output/discovery-candidates.json``.
 """
@@ -16,13 +26,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
+import ats_discovery
 import enrich
 import sources
 from artifact import (
@@ -32,12 +43,25 @@ from artifact import (
     DEFAULT_DISCOVERY_PATH,
     SCHEMA_VERSION,
     validate_artifact,
+    validate_discovery_artifact,
     write_json_atomically,
 )
 
 COMPANIES_FILE = Path(__file__).with_name("companies.json")
-MAX_WORKERS = 8
+FEED_FILE = Path(__file__).resolve().parent.parent / "public" / "jobs.json"
 
+AGGREGATOR_SUFFIX = ":all"
+DEFAULT_MIN_JOBS = 5
+PRIORITY_MIN_JOBS = 10
+DEFAULT_LIMIT = 60
+MAX_DOMAIN_HINTS = 3
+MAX_SAMPLE_TITLES = 3
+MAX_TITLE_EVIDENCE = 200
+
+_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+
+
+# ---------- inputs ----------
 
 def load_collection(path: Path) -> dict:
     """Read and validate a versioned collection artifact."""
@@ -56,138 +80,231 @@ def load_collection(path: Path) -> dict:
     return data
 
 
-def load_known_names(path: Path = COMPANIES_FILE) -> set[str]:
+def load_registry(path: Path = COMPANIES_FILE) -> dict:
+    """Existing production registry: company names and board identities."""
+    names: set[str] = set()
+    boards: set[str] = set()
+
     if not path.exists():
-        return set()
+        return {"names": names, "boards": boards}
+
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise ValueError(f"{path} contains invalid JSON: {error}") from error
 
-    names = set()
     for entry in entries if isinstance(entries, list) else []:
-        name = entry if isinstance(entry, str) else (entry.get("name") if isinstance(entry, dict) else None)
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("name") or "").strip()
         if name:
-            names.add(enrich.norm_company(str(name)))
-    return names
+            names.add(company_key(name))
+        ats = str(entry.get("ats") or "").strip().lower()
+        slug = str(entry.get("slug") or "").strip().lower()
+        if ats and slug:
+            boards.add(f"{ats}:{slug}")
+    return {"names": names, "boards": boards}
 
 
-def candidate_names(
-    artifact: dict,
-    known_names: set[str] | None = None,
-    min_jobs: int = 2,
-    limit: int = 60,
-) -> list[str]:
-    """Company names seen repeatedly in Adzuna jobs and not already tracked."""
-    known = known_names if known_names is not None else load_known_names()
+def load_feed_jobs(path: Path = FEED_FILE) -> list[dict]:
+    """Read the published feed, which is the aggregator data users actually see."""
+    try:
+        jobs = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ValueError(f"Published feed not found: {path}") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} contains invalid JSON: {error}") from error
+
+    if not isinstance(jobs, list):
+        raise ValueError(f"{path} must contain a JSON array of jobs.")
+    return [job for job in jobs if isinstance(job, dict)]
+
+
+def load_feed(path: Path = FEED_FILE) -> dict:
+    """Direct boards already live in the published feed.
+
+    A board id that does not end in ``:all`` is an employer board, regardless of
+    whether it was collected by Python or by the native TypeScript connectors.
+    """
+    names: set[str] = set()
+    boards: set[str] = set()
+
+    if not path.exists():
+        return {"names": names, "boards": boards}
+
+    try:
+        jobs = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} contains invalid JSON: {error}") from error
+
+    for job in jobs if isinstance(jobs, list) else []:
+        if not isinstance(job, dict):
+            continue
+        board_id = str(job.get("sourceBoardId") or "")
+        if not board_id or board_id.endswith(AGGREGATOR_SUFFIX):
+            continue
+        boards.add(board_id.lower())
+        name = str(job.get("company") or "").strip()
+        if name:
+            names.add(company_key(name))
+    return {"names": names, "boards": boards}
+
+
+def company_key(name: str) -> str:
+    """Normalized identity used to group and de-duplicate company names."""
+    return " ".join(ats_discovery.name_tokens(name))
+
+
+def is_aggregator_job(job: dict) -> bool:
+    board_id = str(job.get("sourceBoardId") or "")
+    return board_id.endswith(AGGREGATOR_SUFFIX)
+
+
+# ---------- evidence ----------
+
+def domain_hints(jobs: Sequence[dict], limit: int = MAX_DOMAIN_HINTS) -> list[str]:
+    """Company domains mentioned by aggregator postings, most frequent first."""
     counts: Counter[str] = Counter()
-    display: dict[str, str] = {}
 
-    for job in artifact.get("jobs", []):
-        if job.get("source") != "adzuna":
+    for job in jobs:
+        texts = [job.get("description") or "", job.get("url") or "",
+                 job.get("applicationUrl") or ""]
+        for text in texts:
+            for match in _URL_RE.findall(str(text)):
+                host = ats_discovery.registrable_host(match)
+                if host:
+                    counts[host] += 1
+
+    return [host for host, _ in counts.most_common(limit)]
+
+
+def aggregator_evidence(jobs: Sequence[dict], known_names: set[str]) -> list[dict]:
+    """Group aggregator jobs by company and keep the evidence discovery needs."""
+    groups: dict[str, dict] = {}
+
+    for job in jobs:
+        if not isinstance(job, dict) or not is_aggregator_job(job):
             continue
         name = str(job.get("company") or "").strip()
-        key = enrich.norm_company(name)
-        if not key or key in known:
+        key = company_key(name)
+        if not key or key in known_names:
             continue
-        counts[key] += 1
-        display.setdefault(key, name)
 
-    return [
-        display[key]
-        for key, count in counts.most_common()
-        if count >= min_jobs
-    ][:limit]
+        group = groups.setdefault(key, {
+            "name": name,
+            "key": key,
+            "jobCount": 0,
+            "sources": Counter(),
+            "titles": [],
+            "allTitles": [],
+            "jobs": [],
+        })
+        group["jobCount"] += 1
+        group["sources"][str(job.get("source") or "unknown")] += 1
+        title = str(job.get("title") or "").strip()
+        if title:
+            if len(group["titles"]) < MAX_SAMPLE_TITLES:
+                group["titles"].append(title[:160])
+            if len(group["allTitles"]) < MAX_TITLE_EVIDENCE:
+                group["allTitles"].append(title[:160])
+        group["jobs"].append(job)
+
+    companies: list[dict] = []
+    for group in groups.values():
+        jobs = group.pop("jobs")
+        group["sources"] = sorted(group["sources"])
+        group["domainHints"] = domain_hints(jobs)
+        companies.append(group)
+
+    companies.sort(key=lambda item: (-item["jobCount"], item["key"]))
+    return companies
 
 
-def _error_payload(error: BaseException) -> dict:
-    return {
-        "scope": "discovery",
-        "type": type(error).__name__,
-        "message": sources.short_error(error),
+# ---------- cohort selection ----------
+
+def select_cohort(
+    companies: Sequence[dict],
+    *,
+    min_jobs: int = DEFAULT_MIN_JOBS,
+    limit: int = DEFAULT_LIMIT,
+) -> tuple[list[dict], dict]:
+    """Pick the review cohort, highest aggregator activity first."""
+    eligible = [company for company in companies if company["jobCount"] >= min_jobs]
+    eligible.sort(key=lambda item: (-item["jobCount"], item["key"]))
+    selected = eligible[:max(0, limit)]
+
+    stats = {
+        "aggregatorOnlyCompanies": len(companies),
+        "withAtLeastFive": sum(1 for c in companies if c["jobCount"] >= DEFAULT_MIN_JOBS),
+        "withAtLeastTen": sum(1 for c in companies if c["jobCount"] >= PRIORITY_MIN_JOBS),
+        "eligible": len(eligible),
+        "selected": len(selected),
+        "selectedWithAtLeastTen": sum(
+            1 for company in selected if company["jobCount"] >= PRIORITY_MIN_JOBS
+        ),
     }
+    return selected, stats
 
 
-def resolve_candidate(name: str) -> dict:
-    """Resolve one company name into a review candidate, preserving errors."""
-    try:
-        found = sources.resolve_company(name)
-    except sources.PartialSourceError as error:
-        if error.source and error.slug:
-            return {
-                "name": name,
-                "status": "found",
-                "ats": error.source,
-                "slug": error.slug,
-                "jobCount": len(error.jobs),
-                "discoveredVia": "adzuna",
-                "reviewRequired": True,
-                "error": None,
-                "warnings": [
-                    sources.short_error(item) for item in error.errors
-                ],
-            }
-        return {
-            "name": name,
-            "status": "error",
-            "ats": None,
-            "slug": None,
-            "jobCount": 0,
-            "discoveredVia": "adzuna",
-            "reviewRequired": True,
-            "error": _error_payload(error),
-            "warnings": [],
+def priority_for(job_count: int) -> str:
+    return "wave-1a" if job_count >= PRIORITY_MIN_JOBS else "wave-1b"
+
+
+# ---------- discovery ----------
+
+def build_candidates(
+    selected: Sequence[dict],
+    *,
+    known_boards: Sequence[str],
+    checked_at: str,
+    discover_many=None,
+) -> list[dict]:
+    """Resolve selected companies without touching the production registry."""
+    discover_many = discover_many or ats_discovery.discover_many
+    inputs = [
+        {
+            "name": company["name"],
+            "domainHints": company.get("domainHints", []),
+            "allTitles": company.get("allTitles", []),
+            "checkedAt": checked_at,
         }
-    except Exception as error:  # noqa: BLE001 - candidate artifact records the error
-        return {
-            "name": name,
-            "status": "error",
-            "ats": None,
-            "slug": None,
-            "jobCount": 0,
-            "discoveredVia": "adzuna",
-            "reviewRequired": True,
-            "error": _error_payload(error),
-            "warnings": [],
-        }
+        for company in selected
+    ]
+    resolved = discover_many(inputs, known_boards=known_boards)
 
-    if not found:
-        return {
-            "name": name,
-            "status": "no-board",
-            "ats": None,
-            "slug": None,
-            "jobCount": 0,
-            "discoveredVia": "adzuna",
-            "reviewRequired": False,
-            "error": None,
-            "warnings": [],
-        }
+    by_key = {company_key(company["name"]): company for company in selected}
+    candidates: list[dict] = []
 
-    ats, slug, jobs = found
-    return {
-        "name": name,
-        "status": "found",
-        "ats": ats,
-        "slug": slug,
-        "jobCount": len(jobs),
-        "discoveredVia": "adzuna",
-        "reviewRequired": True,
-        "error": None,
-        "warnings": [],
-    }
+    for record in resolved:
+        evidence = by_key.get(company_key(record["name"]), {})
+        candidates.append({
+            **record,
+            "priority": priority_for(evidence.get("jobCount", 0)),
+            "aggregatorJobCount": evidence.get("jobCount", 0),
+            "aggregatorSources": evidence.get("sources", []),
+            "sampleAggregatorTitles": evidence.get("titles", []),
+            "domainHints": evidence.get("domainHints", []),
+        })
 
-
-def resolve_candidates(names: Sequence[str]) -> list[dict]:
-    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        return list(pool.map(resolve_candidate, names))
+    candidates.sort(key=lambda item: (
+        0 if item["priority"] == "wave-1a" else 1,
+        -item["aggregatorJobCount"],
+        item["name"].lower(),
+    ))
+    return candidates
 
 
 def build_discovery_artifact(
     candidates: Sequence[dict],
-    collection_path: Path,
+    evidence_path: Path,
+    feed_path: Path | None,
+    *,
+    evidence_source: str = "published-feed",
+    criteria: dict,
+    stats: dict,
 ) -> dict:
     generated_at = datetime.now(timezone.utc).isoformat()
+    found = [c for c in candidates if c["status"] == "found"]
     return {
         "schemaVersion": SCHEMA_VERSION,
         "artifactType": "discovery-candidates",
@@ -196,7 +313,21 @@ def build_discovery_artifact(
             "version": COLLECTOR_VERSION,
         },
         "generatedAt": generated_at,
-        "collectionArtifact": str(collection_path),
+        "evidenceSource": evidence_source,
+        "collectionArtifact": (
+            str(evidence_path) if evidence_source == "collection-artifact" else None
+        ),
+        "feedArtifact": str(feed_path) if feed_path else None,
+        "criteria": criteria,
+        "summary": {
+            **stats,
+            "found": len(found),
+            "verified": sum(1 for c in found if c["confidence"] == "verified"),
+            "probable": sum(1 for c in found if c["confidence"] == "probable"),
+            "noBoard": sum(1 for c in candidates if c["status"] == "no-board"),
+            "empty": sum(1 for c in candidates if c["status"] == "empty"),
+            "errors": sum(1 for c in candidates if c["status"] == "error"),
+        },
         "candidateCount": len(candidates),
         "candidates": list(candidates),
     }
@@ -207,65 +338,127 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--input", type=Path, default=DEFAULT_COLLECTION_PATH)
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=None,
+        help=(
+            "collection artifact to read instead of the published feed; the "
+            "feed is the default because it is the aggregator data users see"
+        ),
+    )
+    parser.add_argument("--feed", type=Path, default=FEED_FILE)
+    parser.add_argument("--registry", type=Path, default=COMPANIES_FILE)
     parser.add_argument("--output", type=Path, default=DEFAULT_DISCOVERY_PATH)
-    parser.add_argument("--limit", type=int, default=60)
-    parser.add_argument("--min-jobs", type=int, default=2)
+    parser.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    parser.add_argument("--min-jobs", type=int, default=DEFAULT_MIN_JOBS)
     parser.add_argument("--dry-run", action="store_true", help="don't write the candidate artifact")
+    parser.add_argument("--plan", action="store_true", help="print the cohort without probing")
     args = parser.parse_args(argv)
 
     try:
-        artifact = load_collection(args.input)
-        known_names = load_known_names()
+        if args.input is not None:
+            artifact = load_collection(args.input)
+            evidence_jobs = artifact.get("jobs", [])
+            evidence_path = args.input
+            evidence_source = "collection-artifact"
+        else:
+            evidence_jobs = load_feed_jobs(args.feed)
+            evidence_path = args.feed
+            evidence_source = "published-feed"
+        registry = load_registry(args.registry)
+        feed = load_feed(args.feed)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
 
-    names = candidate_names(
-        artifact,
-        known_names=known_names,
-        min_jobs=args.min_jobs,
-        limit=args.limit,
+    known_names = registry["names"] | feed["names"]
+    known_boards = sorted(registry["boards"] | feed["boards"])
+
+    companies = aggregator_evidence(evidence_jobs, known_names)
+    selected, stats = select_cohort(
+        companies, min_jobs=args.min_jobs, limit=args.limit,
     )
-    print(f"checking {len(names)} companies from {args.input} ...", flush=True)
-    candidates = resolve_candidates(names)
+
+    print(
+        f"{stats['aggregatorOnlyCompanies']} aggregator-only companies; "
+        f"{stats['withAtLeastFive']} with >={args.min_jobs} postings "
+        f"({stats['withAtLeastTen']} with >={PRIORITY_MIN_JOBS}); "
+        f"reviewing {stats['selected']}."
+    )
+
+    if args.plan:
+        for company in selected:
+            print(
+                f"  [{priority_for(company['jobCount'])}] {company['name']} "
+                f"({company['jobCount']} postings, "
+                f"{', '.join(company['sources'])})"
+            )
+        return 0
+
+    checked_at = datetime.now(timezone.utc).isoformat()
+    candidates = build_candidates(
+        selected,
+        known_boards=known_boards,
+        checked_at=checked_at,
+    )
 
     for candidate in candidates:
         if candidate["status"] == "found":
             print(
-                f"  candidate: {candidate['name']} -> "
-                f"{candidate['ats']}:{candidate['slug']} "
-                f"({candidate['jobCount']} jobs)"
+                f"  {candidate['name']} -> {candidate['sourceBoardId']} "
+                f"({candidate['boardJobCount']} jobs, "
+                f"{candidate['confidence']}, {candidate['discoveredVia']})"
             )
         elif candidate["status"] == "error":
+            print(f"  error: {candidate['name']}: {candidate['error']['message']}")
+        elif candidate["status"] == "empty":
             print(
-                f"  error: {candidate['name']}: "
-                f"{candidate['error']['message']}"
+                f"  empty board: {candidate['name']} -> "
+                f"{candidate['sourceBoardId']} (0 jobs; not reviewable yet)"
             )
         else:
-            print(f"  no public board: {candidate['name']}")
+            print(f"  no board: {candidate['name']}")
 
-    review = sum(1 for candidate in candidates if candidate["reviewRequired"])
-    print(
-        f"{review} candidate(s) to review, "
-        f"{len(candidates) - review} with no public board"
+    discovery = build_discovery_artifact(
+        candidates,
+        evidence_path,
+        args.feed,
+        evidence_source=evidence_source,
+        criteria={
+            "evidenceSource": evidence_source,
+            "minAggregatorJobs": args.min_jobs,
+            "priorityMinJobs": PRIORITY_MIN_JOBS,
+            "limit": args.limit,
+            "knownBoards": len(known_boards),
+        },
+        stats=stats,
     )
 
-    discovery = build_discovery_artifact(candidates, args.input)
-
-    if not args.dry_run:
-        write_json_atomically(args.output, discovery)
-        print(f"Discovery candidates: {args.output}")
-    else:
-        print("Dry run: no candidate artifact written.")
-
-    errors = [candidate for candidate in candidates if candidate["status"] == "error"]
+    errors = validate_discovery_artifact(discovery)
     if errors:
         print(
-            f"\n{len(errors)} candidate resolution(s) failed.",
+            "Discovery artifact failed validation:\n" + "\n".join(errors),
             file=sys.stderr,
         )
         return 1
+
+    review = [c for c in candidates if c["status"] == "found"]
+    print(
+        f"\n{len(review)} candidate board(s) to review "
+        f"({discovery['summary']['verified']} verified, "
+        f"{discovery['summary']['probable']} probable), "
+        f"{discovery['summary']['empty']} empty board(s), "
+        f"{discovery['summary']['noBoard']} without a public board, "
+        f"{discovery['summary']['errors']} probe error(s)."
+    )
+
+    if args.dry_run:
+        print("Dry run: no candidate artifact written.")
+        return 0
+
+    write_json_atomically(args.output, discovery)
+    print(f"Discovery candidates: {args.output}")
     return 0
 
 

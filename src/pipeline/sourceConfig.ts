@@ -4,11 +4,13 @@ import type { Job } from "../types/job.js";
 import { fetchAshbyJobs } from "../connectors/ashby.js";
 import { fetchGreenhouseJobs } from "../connectors/greenhouse.js";
 import { fetchLeverJobs } from "../connectors/lever.js";
+import { getSourceEligibilityError } from "./sourceCompliance.js";
 
 export type ConnectedSource = "greenhouse" | "lever" | "ashby";
 
 export type SourceOrigin = "native" | "python-artifact";
 export type SourceCoverage = "complete" | "sampled";
+export type SourceKind = "direct" | "feed";
 
 export interface SourceConfig {
   id: string;
@@ -23,6 +25,9 @@ export interface SourceConfig {
   // observed jobs but must never close listings by absence.
   origin?: SourceOrigin;
   coverage?: SourceCoverage;
+  // How the source is reported by source health: employer ATS boards are
+  // `direct`; multi-company job boards and aggregators are `feed`.
+  boardKind?: SourceKind;
   artifactStatus?: "success" | "empty" | "partial" | "failed" | "skipped";
   artifactErrors?: Array<{
     scope?: string;
@@ -71,6 +76,7 @@ export function createSourceConfig(
     boardToken,
     outputFile: `${source}-${boardToken}.json`,
     fetchJobs: createFetcher(source, boardToken, name),
+    boardKind: "direct",
   };
 }
 
@@ -163,6 +169,16 @@ const ARTIFACT_SOURCES = new Set<Job["source"]>([
 // Lowercase-only tokens prevent collisions on case-insensitive filesystems.
 const BOARD_TOKEN_PATTERN = /^[a-z0-9_-]+$/;
 const OUTPUT_FILE_PATTERN = /^[a-z0-9_-]+\.json$/;
+const ORIGINS = new Set<SourceOrigin>(["native", "python-artifact"]);
+const COVERAGES = new Set<SourceCoverage>(["complete", "sampled"]);
+const SOURCE_KINDS = new Set<SourceKind>(["direct", "feed"]);
+const ARTIFACT_STATUSES = new Set([
+  "success",
+  "empty",
+  "partial",
+  "failed",
+  "skipped",
+]);
 
 export function isKnownJobSource(
   value: unknown,
@@ -204,6 +220,58 @@ export function validateSourceRegistry(
     } else if (!CONNECTED_SOURCES.has(config.source)) {
       errors.push(
         `${label}: source "${String(config.source)}" has no connector.`,
+      );
+    }
+
+    // Compliance is checked for every board, native or artifact. A working
+    // connector is not permission: prohibited, unresolved, and unreviewed
+    // sources are rejected here before any network or file work starts.
+    const complianceError = getSourceEligibilityError(
+      String(config.source),
+    );
+
+    if (complianceError) {
+      errors.push(`${label}: ${complianceError}`);
+    }
+
+    if (config.origin !== undefined && !ORIGINS.has(config.origin)) {
+      errors.push(
+        `${label}: origin "${String(config.origin)}" is invalid.`,
+      );
+    }
+
+    if (config.coverage !== undefined && !COVERAGES.has(config.coverage)) {
+      errors.push(
+        `${label}: coverage "${String(config.coverage)}" is invalid.`,
+      );
+    }
+
+    if (
+      config.boardKind !== undefined &&
+      !SOURCE_KINDS.has(config.boardKind)
+    ) {
+      errors.push(
+        `${label}: boardKind "${String(config.boardKind)}" is invalid.`,
+      );
+    }
+
+    if (
+      config.artifactStatus !== undefined &&
+      !ARTIFACT_STATUSES.has(config.artifactStatus)
+    ) {
+      errors.push(
+        `${label}: artifactStatus "${String(config.artifactStatus)}" is invalid.`,
+      );
+    }
+
+    if (
+      config.origin !== "python-artifact" &&
+      (config.artifactStatus !== undefined ||
+        config.artifactErrors !== undefined ||
+        config.artifactWarnings !== undefined)
+    ) {
+      errors.push(
+        `${label}: artifact fields are only valid for python-artifact sources.`,
       );
     }
 

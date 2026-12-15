@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from collections import Counter
 from datetime import datetime, timezone
@@ -95,6 +96,16 @@ SOURCE_STATUSES = frozenset({
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_COLLECTION_PATH = PROJECT_ROOT / "output" / "collection-artifact.json"
 DEFAULT_DISCOVERY_PATH = PROJECT_ROOT / "output" / "discovery-candidates.json"
+DEFAULT_SHADOW_PATH = PROJECT_ROOT / "output" / "shadow-artifact.json"
+
+# Providers a discovery candidate may name. Kept alongside the schema so a
+# malformed candidate artifact fails validation instead of reaching review.
+DISCOVERY_ATS = frozenset({
+    "greenhouse", "lever", "ashby", "workable", "recruitee", "smartrecruiters",
+})
+DISCOVERY_STATUSES = frozenset({"found", "empty", "no-board", "error"})
+DISCOVERY_CONFIDENCE = frozenset({"verified", "probable", "unverified"})
+_SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{1,62}$")
 
 REQUIRED_SOURCE_RESULT_FIELDS = (
     "source",
@@ -404,6 +415,130 @@ def validate_artifact(payload: Any) -> list[str]:
                     f"sourceResults[{index}].jobCount is {declared} but "
                     f"{actual} jobs reference {board_id}."
                 )
+
+    return errors
+
+
+def validate_discovery_artifact(payload: Any) -> list[str]:
+    """Return human-readable validation errors for a discovery candidate artifact."""
+    errors: list[str] = []
+
+    if not isinstance(payload, dict):
+        return ["Discovery artifact must be a JSON object."]
+
+    if payload.get("schemaVersion") != SCHEMA_VERSION:
+        errors.append(
+            f"schemaVersion must be {SCHEMA_VERSION!r}, "
+            f"found {payload.get('schemaVersion')!r}."
+        )
+    if payload.get("artifactType") != "discovery-candidates":
+        errors.append(
+            f"artifactType must be 'discovery-candidates', "
+            f"found {payload.get('artifactType')!r}."
+        )
+
+    collector = payload.get("collector")
+    if not isinstance(collector, dict):
+        errors.append("collector must be an object.")
+    else:
+        if not isinstance(collector.get("name"), str) or not collector["name"].strip():
+            errors.append("collector.name is required.")
+        if not isinstance(collector.get("version"), str) or not collector["version"].strip():
+            errors.append("collector.version is required.")
+
+    if not is_iso_timestamp(payload.get("generatedAt")):
+        errors.append("generatedAt must be an ISO-8601 timestamp.")
+    if not isinstance(payload.get("criteria"), dict):
+        errors.append("criteria must be an object.")
+    if not isinstance(payload.get("summary"), dict):
+        errors.append("summary must be an object.")
+
+    candidates = payload.get("candidates")
+    if not isinstance(candidates, list):
+        errors.append("candidates must be a list.")
+        candidates = []
+
+    if payload.get("candidateCount") != len(candidates):
+        errors.append("candidateCount must equal the number of candidates.")
+
+    seen_boards: dict[str, str] = {}
+
+    for index, candidate in enumerate(candidates):
+        label = f"candidates[{index}]"
+        if not isinstance(candidate, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+
+        name = candidate.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{label}.name must be a non-empty string.")
+
+        status = candidate.get("status")
+        if status not in DISCOVERY_STATUSES:
+            errors.append(f"{label}.status must be one of {sorted(DISCOVERY_STATUSES)}.")
+
+        if candidate.get("reviewRequired") is not True:
+            errors.append(f"{label}.reviewRequired must be true; discovery never activates a board.")
+
+        if candidate.get("priority") not in {"wave-1a", "wave-1b"}:
+            errors.append(f"{label}.priority must be 'wave-1a' or 'wave-1b'.")
+
+        job_count = candidate.get("aggregatorJobCount")
+        if not isinstance(job_count, int) or job_count < 0:
+            errors.append(f"{label}.aggregatorJobCount must be a non-negative integer.")
+
+        evidence = candidate.get("evidence")
+        if not isinstance(evidence, dict):
+            errors.append(f"{label}.evidence must be an object.")
+        else:
+            attempts = evidence.get("probeAttempts")
+            if not isinstance(attempts, int) or attempts < 0:
+                errors.append(f"{label}.evidence.probeAttempts must be a non-negative integer.")
+
+        ats = candidate.get("ats")
+        slug = candidate.get("slug")
+        board_id = candidate.get("sourceBoardId")
+
+        if status in {"found", "empty"}:
+            if ats not in DISCOVERY_ATS:
+                errors.append(f"{label}.ats must be one of {sorted(DISCOVERY_ATS)}.")
+            if not isinstance(slug, str) or not _SLUG_PATTERN.match(slug):
+                errors.append(f"{label}.slug must be a valid board token.")
+            if ats in DISCOVERY_ATS and isinstance(slug, str) and board_id != f"{ats}:{slug}":
+                errors.append(f"{label}.sourceBoardId must equal '{ats}:{slug}'.")
+            if candidate.get("confidence") not in {"verified", "probable"}:
+                errors.append(
+                    f"{label}.confidence must be 'verified' or 'probable' when found."
+                )
+            if candidate.get("discoveredVia") not in {"careers-page", "slug-probe"}:
+                errors.append(
+                    f"{label}.discoveredVia must be 'careers-page' or 'slug-probe' when found."
+                )
+            board_jobs = candidate.get("boardJobCount")
+            if not isinstance(board_jobs, int) or board_jobs < 0:
+                errors.append(f"{label}.boardJobCount must be a non-negative integer.")
+            if status == "empty" and board_jobs != 0:
+                errors.append(f"{label}.boardJobCount must be 0 when status is 'empty'.")
+            if status == "found" and board_jobs == 0:
+                errors.append(f"{label}.boardJobCount must be positive when status is 'found'.")
+            if isinstance(board_id, str) and board_id:
+                if board_id in seen_boards:
+                    errors.append(
+                        f"{label}.sourceBoardId duplicates {seen_boards[board_id]}: "
+                        f"{board_id}."
+                    )
+                else:
+                    seen_boards[board_id] = label
+        else:
+            for field in ("ats", "slug", "sourceBoardId"):
+                if candidate.get(field) is not None:
+                    errors.append(f"{label}.{field} must be null when status is {status!r}.")
+            if candidate.get("confidence") != "unverified":
+                errors.append(f"{label}.confidence must be 'unverified' when not found.")
+            if status == "error" and not isinstance(candidate.get("error"), dict):
+                errors.append(f"{label}.error is required when status is 'error'.")
+            if status == "no-board" and candidate.get("error") is not None:
+                errors.append(f"{label}.error must be null when status is 'no-board'.")
 
     return errors
 

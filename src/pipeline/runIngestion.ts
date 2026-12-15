@@ -35,6 +35,13 @@ import {
 } from "./collectionArtifact.js";
 
 import {
+  buildSourceHealthEntry,
+  buildSourceHealthReport,
+  publishThenWriteSourceHealth,
+  type SourceHealthSkippedSource,
+} from "./sourceHealth.js";
+
+import {
   createInitialJobLifecycleState,
   createJobKey,
   reconcileJobLifecycle,
@@ -83,6 +90,11 @@ const COMBINED_OUTPUT_FILE = resolve(
 const LIFECYCLE_FILE = resolve(
   STATE_DIRECTORY,
   "job-lifecycle.json",
+);
+
+const SOURCE_HEALTH_FILE = resolve(
+  OUTPUT_DIRECTORY,
+  "source-health.json",
 );
 
 const COLLECTION_ARTIFACT_FILE = resolve(
@@ -958,6 +970,7 @@ async function main(): Promise<void> {
   );
 
   let artifactConfigs: SourceConfig[] = [];
+  let skippedArtifactSources: SourceHealthSkippedSource[] = [];
 
   if (artifactLoad.status === "loaded" && artifactLoad.artifact) {
     const artifactBoards = buildArtifactSourceConfigs(
@@ -966,6 +979,24 @@ async function main(): Promise<void> {
     );
 
     artifactConfigs = artifactBoards.configs;
+
+    skippedArtifactSources = artifactLoad.artifact.sourceResults
+      .filter((result) => result.status === "skipped")
+      .map((result) => ({
+        id: result.sourceBoardId,
+        name: result.sourceBoardName,
+        source: result.source,
+        // Only company boards are direct. Unknown or aggregator source types
+        // are reported as feeds rather than silently counted as direct boards.
+        kind:
+          result.sourceType === "company-board" ? "direct" : "feed",
+        reason:
+          result.errors
+            .map((error) => error.message?.trim())
+            .filter(Boolean)
+            .join("; ") ||
+          "Skipped by the Python collector.",
+      }));
 
     console.log(
       `Loaded Python collection artifact: ${artifactConfigs.length} board(s), ` +
@@ -1183,7 +1214,50 @@ async function main(): Promise<void> {
     ),
   );
 
-  await writeJsonFilesAtomically(pendingFiles);
+  // Commit job snapshots and lifecycle state first. Source health is a
+  // diagnostic artifact: it is built and written afterwards, and any failure
+  // is logged without rolling back or blocking the published files.
+  const sourceHealthOutcome = await publishThenWriteSourceHealth(
+    () => writeJsonFilesAtomically(pendingFiles),
+    SOURCE_HEALTH_FILE,
+    () => {
+      const entries = results.map((result) => {
+        const config = validBoards.get(result.boardId);
+
+        if (!config) {
+          throw new Error(
+            `Source result ${result.boardId} has no registry configuration.`,
+          );
+        }
+
+        return buildSourceHealthEntry(
+          config,
+          result,
+          {
+            ...countBoardStatus(nextLifecycleState, result.boardId),
+            ...countLifecycleTransitions(
+              previousLifecycleState,
+              nextLifecycleState,
+              result.boardId,
+            ),
+          },
+        );
+      });
+
+      return buildSourceHealthReport(
+        entries,
+        verifiedAt,
+        skippedArtifactSources,
+      );
+    },
+    {
+      onError: (message) => {
+        console.warn(
+          `Source health report was not written: ${message}`,
+        );
+      },
+    },
+  );
 
   console.log("\n--- INGESTION SUMMARY ---");
 
@@ -1201,7 +1275,13 @@ async function main(): Promise<void> {
 
     console.log(`\n${result.name} (${result.boardId}):`);
     console.log(
-      `  Feed: ${result.updated ? "successful" : "FAILED"}`,
+      `  Feed: ${
+        result.error
+          ? "FAILED"
+          : result.updated
+            ? "successful"
+            : "successful (sampled empty; previous feed preserved)"
+      }`,
     );
     console.log(`  Retrieved: ${result.retrieved}`);
     console.log(`  Accepted: ${result.accepted}`);
@@ -1266,6 +1346,11 @@ async function main(): Promise<void> {
   console.log(`Internal retained jobs: ${combinedReport.accepted.length}`);
   console.log(`Lifecycle state: ${LIFECYCLE_FILE}`);
   console.log(`Combined dataset: ${COMBINED_OUTPUT_FILE}`);
+  console.log(
+    sourceHealthOutcome.written
+      ? `Source health: ${SOURCE_HEALTH_FILE}`
+      : `Source health: not written (${sourceHealthOutcome.error})`,
+  );
 
   const failedSources = results.filter(
     (result) => !result.updated && Boolean(result.error),

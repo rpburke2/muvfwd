@@ -170,6 +170,38 @@ describe("collection artifact contract", () => {
     assert.ok(warnings.some((warning) => warning.includes("unsupported")));
   });
 
+  it("drops a prohibited provider from an imported artifact", () => {
+    const artifact = makeArtifact({
+      sourceResults: [
+        makeSourceResult({
+          source: "remotive",
+          sourceBoardId: "remotive:all",
+          sourceBoardName: "Remotive",
+        }),
+      ],
+      jobs: [
+        makeJob({
+          source: "remotive",
+          sourceBoardId: "remotive:all",
+          url: "https://remotive.com/remote-jobs/1",
+          applicationUrl: "https://remotive.com/remote-jobs/1",
+        }),
+      ],
+    });
+
+    const { configs, warnings, errors } = buildArtifactSourceConfigs(
+      artifact,
+      new Set(),
+    );
+
+    assert.equal(configs.length, 0);
+    assert.equal(errors.length, 0);
+    assert.ok(
+      warnings.some((warning) => warning.includes("prohibited")),
+      warnings.join(" "),
+    );
+  });
+
   it("makes failed or partial sources that cannot be imported fatal", () => {
     const failed = buildArtifactSourceConfigs(
       makeArtifact({

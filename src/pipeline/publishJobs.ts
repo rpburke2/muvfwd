@@ -16,6 +16,7 @@ import { checkJobQuality } from "../utils/jobQuality.js";
 import { classifyJobs } from "../utils/jobRelevance.js";
 import { createJobKey } from "../utils/jobLifecycle.js";
 import { getUnsafeFeedReduction } from "../utils/feedGuard.js";
+import { partitionJobsBySourceEligibility } from "./sourceCompliance.js";
 
 const INPUT_FILE = resolve("output", "all-jobs.json");
 const OUTPUT_FILE = resolve("public", "jobs.json");
@@ -315,8 +316,28 @@ async function main(): Promise<void> {
     ...reviewJobs,
   ];
 
+  // Enforcement point 3: publication. Prohibited and unresolved providers are
+  // removed even if stale records reached the internal dataset. A provider with
+  // no compliance record is a configuration error and fails closed.
+  const eligibility = partitionJobsBySourceEligibility(publishableJobs);
+
+  if (eligibility.unreviewedSources.length > 0) {
+    throw new Error(
+      "The ingestion dataset contains source(s) with no documented compliance " +
+      `review: ${eligibility.unreviewedSources.join(", ")}. ` +
+      "Nothing was published.",
+    );
+  }
+
+  for (const excluded of eligibility.excluded) {
+    console.warn(
+      `Compliance filter: excluded ${excluded.count} ${excluded.displayName} ` +
+      `listing(s) (source status: ${excluded.status}).`,
+    );
+  }
+
   // Validate the public dataset independently.
-  const publicReport = checkJobQuality(publishableJobs);
+  const publicReport = checkJobQuality(eligibility.jobs);
 
   if (
     publicReport.rejected.length > 0 ||
@@ -378,6 +399,14 @@ async function main(): Promise<void> {
   console.log(`Relevant listings: ${relevantJobs.length}`);
   console.log(`Review listings: ${reviewJobs.length}`);
   console.log(`Excluded listings: ${excludedJobs.length}`);
+
+  for (const excluded of eligibility.excluded) {
+    console.log(
+      `Compliance-excluded ${excluded.displayName} (${excluded.status}): ` +
+      `${excluded.count}`,
+    );
+  }
+
   console.log("--------------------------");
   console.log(`Previously published: ${previousJobs?.length ?? 0}`);
   console.log(`Added: ${changes.added}`);

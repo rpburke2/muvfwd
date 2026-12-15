@@ -28,11 +28,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+import compliance
 import sources
 from artifact import (
     COLLECTOR_NAME,
     COLLECTOR_VERSION,
     DEFAULT_COLLECTION_PATH,
+    DEFAULT_SHADOW_PATH,
+    DISCOVERY_ATS,
     REQUIRED_JOB_FIELDS,
     SCHEMA_VERSION,
     job_identity,
@@ -43,6 +46,8 @@ from artifact import (
 
 COMPANIES_FILE = Path(__file__).with_name("companies.json")
 MAX_WORKERS = 12
+_COMPANY_FIELDS = {"name", "ats", "slug"}
+_COMPANY_SLUG_PATTERN = re.compile(r"^[a-z0-9_-]+$")
 IDENTITY_JOB_FIELDS = (
     "externalId",
     "source",
@@ -599,7 +604,12 @@ def build_artifact(
 
 
 def load_companies(path: Path = COMPANIES_FILE) -> list[dict]:
-    """Load the local company seed file. Known names are de-duplicated."""
+    """Load and validate the local company registry.
+
+    Every entry must declare an explicitly verified ``name``, ``ats``, and
+    ``slug``. Malformed, ambiguous, duplicate, or unsupported definitions fail
+    closed with a clear error instead of falling back to ATS name guessing.
+    """
     try:
         entries = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -610,33 +620,177 @@ def load_companies(path: Path = COMPANIES_FILE) -> list[dict]:
     if not isinstance(entries, list):
         raise ValueError(f"{path} must contain a JSON array.")
 
-    seen: set[str] = set()
+    errors: list[str] = []
+    seen_boards: set[str] = set()
+    seen_names: set[str] = set()
     companies: list[dict] = []
 
-    for entry in entries:
-        if isinstance(entry, str):
-            row = {"name": entry}
-        elif isinstance(entry, dict):
-            row = dict(entry)
+    for index, entry in enumerate(entries):
+        label = f"{path.name}[{index}]"
+
+        if not isinstance(entry, dict):
+            errors.append(
+                f"{label} must be an object with name, ats, and slug."
+            )
+            continue
+
+        unknown = sorted(set(entry) - _COMPANY_FIELDS)
+        if unknown:
+            errors.append(
+                f"{label} has unknown field(s): {', '.join(unknown)}."
+            )
+
+        name = entry.get("name")
+        ats = entry.get("ats")
+        slug = entry.get("slug")
+        entry_errors: list[str] = []
+
+        if not isinstance(name, str) or not name.strip():
+            entry_errors.append("name must be a non-empty string")
+        if not isinstance(ats, str) or not ats.strip():
+            entry_errors.append("ats must be a non-empty string")
+        elif ats.strip() not in sources.FETCHERS:
+            supported = ", ".join(sorted(sources.FETCHERS))
+            entry_errors.append(
+                f"ats {ats.strip()!r} is not supported (expected one of {supported})"
+            )
         else:
+            # A connector that works is not permission. The ATS provider must
+            # also have an approved compliance record before an employer board
+            # can be activated.
+            compliance_error = compliance.eligibility_error(ats.strip())
+            if compliance_error:
+                entry_errors.append(compliance_error)
+        if not isinstance(slug, str) or not slug.strip():
+            entry_errors.append("slug must be a non-empty string")
+        elif not _COMPANY_SLUG_PATTERN.match(slug.strip()):
+            entry_errors.append(
+                f"slug {slug.strip()!r} must use lowercase letters, digits, "
+                "'_', or '-'"
+            )
+
+        if entry_errors:
+            errors.append(f"{label}: " + "; ".join(entry_errors) + ".")
             continue
 
-        name = str(row.get("name") or "").strip()
-        if not name:
+        name = name.strip()
+        ats = ats.strip()
+        slug = slug.strip()
+        board_key = f"{ats}:{slug}".lower()
+        name_key = name.lower()
+
+        if board_key in seen_boards:
+            errors.append(f"{label}: duplicate company board {ats}:{slug}.")
+            continue
+        if name_key in seen_names:
+            errors.append(f"{label}: duplicate company name {name!r}.")
             continue
 
-        row["name"] = name
-        key = (
-            f"{row.get('ats')}:{row.get('slug')}"
-            if row.get("ats") and row.get("slug")
-            else f"unresolved:{_safe_slug(name)}"
+        seen_boards.add(board_key)
+        seen_names.add(name_key)
+        companies.append({"name": name, "ats": ats, "slug": slug})
+
+    if errors:
+        raise ValueError(
+            f"{path} has invalid company definition(s):\n" + "\n".join(errors)
         )
-        if key in seen:
-            continue
-        seen.add(key)
-        companies.append(row)
 
     return companies
+
+
+def load_shadow_candidates(
+    path: Path,
+    *,
+    verified_only: bool = False,
+) -> list[dict]:
+    """Load discovered boards for shadow collection.
+
+    Shadow mode only ever reads a candidate artifact. It does not load or edit
+    ``companies.json``, so a shadow run can never activate a board.
+    """
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ValueError(f"Candidate artifact not found: {path}") from error
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Candidate artifact contains invalid JSON: {path}") from error
+
+    candidates = (
+        payload.get("candidates")
+        if isinstance(payload, dict)
+        else payload
+    )
+    if not isinstance(candidates, list):
+        raise ValueError(f"{path} must contain a candidates list.")
+
+    errors: list[str] = []
+    seen: set[str] = set()
+    rows: list[dict] = []
+
+    for index, candidate in enumerate(candidates):
+        label = f"{path.name}[{index}]"
+        if not isinstance(candidate, dict):
+            errors.append(f"{label} must be an object.")
+            continue
+        if candidate.get("status") != "found":
+            continue
+        if verified_only and candidate.get("confidence") != "verified":
+            continue
+
+        name = candidate.get("name")
+        ats = candidate.get("ats")
+        slug = candidate.get("slug")
+
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{label}.name must be a non-empty string.")
+            continue
+        if ats not in DISCOVERY_ATS or ats not in sources.FETCHERS:
+            errors.append(f"{label}.ats {ats!r} is not a supported connector.")
+            continue
+        compliance_error = compliance.eligibility_error(ats)
+        if compliance_error:
+            errors.append(f"{label}.ats: {compliance_error}")
+            continue
+        if not isinstance(slug, str) or not _COMPANY_SLUG_PATTERN.match(slug):
+            errors.append(f"{label}.slug must be a valid board token.")
+            continue
+
+        board_key = f"{ats}:{slug}"
+        if board_key in seen:
+            errors.append(f"{label} duplicates shadow board {board_key}.")
+            continue
+        seen.add(board_key)
+        rows.append({"name": name.strip(), "ats": ats, "slug": slug})
+
+    if errors:
+        raise ValueError(
+            f"{path} has invalid shadow candidate(s):\n" + "\n".join(errors)
+        )
+    if not rows:
+        raise ValueError(f"{path} contains no collectable candidate boards.")
+
+    return rows
+
+
+def shadow_output_path(path: Path | None) -> Path:
+    """Guard shadow output so it can never overwrite production or lifecycle files."""
+    target = (path or DEFAULT_SHADOW_PATH).resolve()
+    production = DEFAULT_COLLECTION_PATH.resolve()
+    forbidden_roots = {
+        production.parent.parent / "public",
+        production.parent.parent / "state",
+    }
+
+    if target == production:
+        raise ValueError(
+            "Refusing to write a shadow artifact over the production collection artifact."
+        )
+    for root in forbidden_roots:
+        if root == target.parent or root in target.parents:
+            raise ValueError(
+                f"Refusing to write a shadow artifact inside {root.name}/."
+            )
+    return target
 
 
 def select_boards(
@@ -650,6 +804,17 @@ def select_boards(
 
     for board in sources.BOARDS:
         if only and board.key not in only and board.name.lower() not in only:
+            continue
+
+        # Compliance is enforced before credentials or scheduling: a source
+        # whose terms prohibit collection (or that was never reviewed) is never
+        # fetched, even if its connector works.
+        compliance_error = compliance.eligibility_error(board.key)
+        if compliance_error:
+            skipped.append(skip_board(
+                board,
+                f"{board.name} is not an approved source: {compliance_error}",
+            ))
             continue
 
         missing = board.missing_env()
@@ -698,6 +863,60 @@ def print_summary(results: Sequence[CollectionResult], artifact_path: Path | Non
         print(f"Artifact: {artifact_path}")
 
 
+def run_shadow(args, parser) -> int:
+    """Collect discovered boards in isolation from production state."""
+    if args.only or args.scheduled or args.limit_companies is not None:
+        print(
+            "--candidates cannot be combined with --only, --scheduled, or "
+            "--limit-companies.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        rows = load_shadow_candidates(
+            args.candidates,
+            verified_only=args.verified_only,
+        )
+        output_path = shadow_output_path(args.output)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+    started_at = utc_now()
+    results = collect_sources([], rows)
+    finished_at = utc_now()
+    artifact = build_artifact(results, started_at, finished_at)
+
+    print(
+        f"Shadow collection: {len(rows)} candidate board(s). "
+        "The production registry, lifecycle, and public feed are untouched."
+    )
+    print_summary(results, None if args.dry_run else output_path)
+
+    if args.sample:
+        print("\nsample jobs:")
+        for job in artifact["jobs"][:args.sample]:
+            print(
+                f"  [{job['source']}:{job['sourceBoardId']}] {job['title']} "
+                f"@ {job['company']} ({job['location'] or 'location not stated'})"
+            )
+
+    if not args.dry_run:
+        write_json_atomically(output_path, artifact)
+        print(f"Wrote {len(artifact['jobs'])} shadow jobs to {output_path}")
+
+    failed = [result for result in results if result.status == "failed"]
+    partial = [result for result in results if result.status == "partial"]
+    if failed or partial:
+        print(
+            f"\n{len(failed)} shadow board(s) failed and "
+            f"{len(partial)} were partial; the shadow artifact records their statuses.",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -707,8 +926,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--scheduled", action="store_true", help="honor each source's schedule")
     parser.add_argument("--only", help="comma list of board keys, plus 'companies'")
     parser.add_argument("--limit-companies", type=int, help="only the first N companies")
-    parser.add_argument("--output", type=Path, default=DEFAULT_COLLECTION_PATH)
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--sample", type=int, default=0, help="print N collected jobs")
+    parser.add_argument(
+        "--candidates",
+        type=Path,
+        help=(
+            "shadow-collect the boards in a discovery candidate artifact into a "
+            "separate artifact; never reads or edits companies.json"
+        ),
+    )
+    parser.add_argument(
+        "--verified-only",
+        action="store_true",
+        help="with --candidates, shadow only candidates marked verified",
+    )
     parser.add_argument(
         "--tolerate-source-failures",
         action="store_true",
@@ -720,6 +952,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.candidates is not None:
+        return run_shadow(args, parser)
+
+    output_path = args.output or DEFAULT_COLLECTION_PATH
     only = {x.strip().lower().replace(" ", "") for x in args.only.split(",")} if args.only else None
     now = datetime.now(timezone.utc)
     started_at = utc_now()
@@ -728,7 +964,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     companies: list[dict] = []
     if not only or "companies" in only:
-        companies = load_companies()
+        try:
+            companies = load_companies()
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
         if args.limit_companies is not None:
             companies = companies[:max(0, args.limit_companies)]
 
@@ -744,11 +984,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"@ {job['company']} ({job['location'] or 'location not stated'})"
             )
 
-    print_summary(results, None if args.dry_run else args.output)
+    print_summary(results, None if args.dry_run else output_path)
 
     if not args.dry_run:
-        write_json_atomically(args.output, artifact)
-        print(f"Wrote {len(artifact['jobs'])} jobs to {args.output}")
+        write_json_atomically(output_path, artifact)
+        print(f"Wrote {len(artifact['jobs'])} jobs to {output_path}")
 
     failed = [result for result in results if result.status == "failed"]
     partial = [result for result in results if result.status == "partial"]

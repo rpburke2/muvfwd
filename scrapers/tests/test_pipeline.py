@@ -1281,6 +1281,100 @@ class SourceParserTests(unittest.TestCase):
         self.assertIn("[redacted]", text)
 
 
+class CompanyRegistryTests(unittest.TestCase):
+    def _write(self, payload):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name) / "companies.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_repository_company_registry_uses_verified_ats_definitions(self):
+        companies = run.load_companies()
+
+        self.assertEqual(len(companies), 16)
+        self.assertEqual(
+            [
+                (row["name"], row["ats"], row["slug"])
+                for row in companies
+            ],
+            [
+                ("Figma", "greenhouse", "figma"),
+                ("Stripe", "greenhouse", "stripe"),
+                ("Airbnb", "greenhouse", "airbnb"),
+                ("Duolingo", "greenhouse", "duolingo"),
+                ("Discord", "greenhouse", "discord"),
+                ("Webflow", "ashby", "webflow"),
+                ("Asana", "greenhouse", "asana"),
+                ("Linear", "ashby", "linear"),
+                ("CircleCI", "greenhouse", "circleci"),
+                ("Oddball", "greenhouse", "oddball"),
+                ("Bitwarden", "greenhouse", "bitwarden"),
+                ("Docker", "ashby", "docker"),
+                ("6sense", "greenhouse", "6sense"),
+                ("Mercury", "greenhouse", "mercury"),
+                ("Upstart", "greenhouse", "upstart"),
+                ("Smartsheet", "greenhouse", "smartsheet"),
+            ],
+        )
+        self.assertNotIn("Spotify", {row["name"] for row in companies})
+
+    def test_name_only_and_malformed_entries_fail_closed(self):
+        cases = [
+            (["Figma"], "must be an object with name, ats, and slug"),
+            ([{"name": "Figma", "ats": "greenhouse"}], "slug must be a non-empty string"),
+            ([{"name": "Figma", "slug": "figma"}], "ats must be a non-empty string"),
+            ([{"name": "", "ats": "greenhouse", "slug": "figma"}], "name must be a non-empty string"),
+            ([{"name": "Figma", "ats": "unknown", "slug": "figma"}], "is not supported"),
+            ([{"name": "Figma", "ats": "greenhouse", "slug": "Bad Slug"}], "must use lowercase letters"),
+            ([{"name": "Figma", "ats": "greenhouse", "slug": "figma", "extra": 1}], "unknown field"),
+        ]
+
+        for payload, expected in cases:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError) as raised:
+                    run.load_companies(self._write(payload))
+                self.assertIn(expected, str(raised.exception))
+
+    def test_duplicate_companies_fail_closed(self):
+        with self.assertRaises(ValueError) as raised:
+            run.load_companies(self._write([
+                {"name": "Figma", "ats": "greenhouse", "slug": "figma"},
+                {"name": "Figma Inc", "ats": "greenhouse", "slug": "figma"},
+            ]))
+        self.assertIn("duplicate company board", str(raised.exception))
+
+        with self.assertRaises(ValueError) as raised:
+            run.load_companies(self._write([
+                {"name": "Figma", "ats": "greenhouse", "slug": "figma"},
+                {"name": "figma", "ats": "ashby", "slug": "figma"},
+            ]))
+        self.assertIn("duplicate company name", str(raised.exception))
+
+    def test_invalid_registry_json_and_shape_fail_closed(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        path = Path(temporary.name) / "companies.json"
+
+        path.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ValueError) as raised:
+            run.load_companies(path)
+        self.assertIn("contains invalid JSON", str(raised.exception))
+
+        path.write_text(json.dumps({"name": "Figma"}), encoding="utf-8")
+        with self.assertRaises(ValueError) as raised:
+            run.load_companies(path)
+        self.assertIn("must contain a JSON array", str(raised.exception))
+
+    def test_cli_refuses_invalid_company_registry_before_collection(self):
+        with mock.patch.object(run, "load_companies", side_effect=ValueError("bad registry")):
+            with mock.patch("sys.stderr") as stderr:
+                code = run.main(["--only", "companies", "--dry-run"])
+
+        self.assertEqual(code, 1)
+        self.assertTrue(stderr.write.called)
+
+
 class FakeResponse:
     def __init__(self, payload=None, content=b""):
         self.payload = payload
@@ -1294,87 +1388,154 @@ class FakeResponse:
 
 
 class DiscoveryTests(unittest.TestCase):
-    def _artifact(self, jobs):
-        return run.build_artifact(run.collect_sources([
-            make_board(lambda: jobs, key="adzuna", name="Adzuna"),
-        ], []))
-
-    def test_candidate_names_only_uses_local_artifact(self):
+    def test_aggregator_evidence_groups_and_excludes_direct_boards(self):
         jobs = [
-            sample_job("a1", source="adzuna", board_id="adzuna:all", board_name="Adzuna", company="Acme"),
-            sample_job("a2", source="adzuna", board_id="adzuna:all", board_name="Adzuna", company="Acme"),
-            sample_job("a3", source="adzuna", board_id="adzuna:all", board_name="Adzuna", company="Beta"),
+            sample_job(
+                "a1", source="remotive", board_id="remotive:all",
+                board_name="Remotive", company="Acme",
+                url="https://acme.com/jobs/1",
+                description="Apply at https://www.acme.com/careers",
+            ),
+            sample_job(
+                "a2", source="remotive", board_id="remotive:all",
+                board_name="Remotive", company="Acme, Inc.",
+                url="https://acme.com/jobs/2",
+                description="See https://acme.com/jobs",
+            ),
+            sample_job(
+                "d1", source="greenhouse", board_id="greenhouse:globex",
+                board_name="Globex", company="Globex",
+            ),
         ]
-        names = discover.candidate_names(self._artifact(jobs), known_names=set(), min_jobs=2)
-        self.assertEqual(names, ["Acme"])
+        companies = discover.aggregator_evidence(jobs, known_names={"globex"})
+        self.assertEqual([company["name"] for company in companies], ["Acme"])
+        self.assertEqual(companies[0]["jobCount"], 2)
+        self.assertEqual(companies[0]["sources"], ["remotive"])
+        self.assertEqual(companies[0]["domainHints"][0], "acme.com")
 
-    def test_discovery_candidate_artifact_records_found_no_board_and_errors(self):
-        jobs = [
-            sample_job("a1", source="adzuna", board_id="adzuna:all", board_name="Adzuna", company="Acme"),
-            sample_job("a2", source="adzuna", board_id="adzuna:all", board_name="Adzuna", company="Acme"),
+    def test_select_cohort_uses_five_and_ten_thresholds(self):
+        companies = [
+            {"name": "Ten", "key": "ten", "jobCount": 10, "sources": [], "titles": [], "domainHints": []},
+            {"name": "Five", "key": "five", "jobCount": 5, "sources": [], "titles": [], "domainHints": []},
+            {"name": "Four", "key": "four", "jobCount": 4, "sources": [], "titles": [], "domainHints": []},
         ]
+        selected, stats = discover.select_cohort(companies, min_jobs=5, limit=2)
+        self.assertEqual([company["name"] for company in selected], ["Ten", "Five"])
+        self.assertEqual(stats["withAtLeastFive"], 2)
+        self.assertEqual(stats["withAtLeastTen"], 1)
 
-        def resolve(name):
-            if name == "Acme":
-                return (
-                    "lever",
-                    "acme",
-                    [sample_job("l1", source="lever", board_id="lever:acme", board_name="Acme")],
-                )
-            if name == "NoBoard":
-                return None
-            raise RuntimeError("resolver failed")
+    def test_build_candidates_never_edits_the_registry(self):
+        before = discover.COMPANIES_FILE.read_bytes()
+        selected = [{
+            "name": "Acme", "jobCount": 12, "sources": ["remotive"],
+            "titles": ["Engineer"], "domainHints": ["acme.com"],
+        }]
+        calls = []
 
-        with mock.patch.object(
-            discover.sources,
-            "resolve_company",
-            side_effect=resolve,
-        ):
-            candidates = discover.resolve_candidates(["Acme", "NoBoard", "Broken"])
+        def fake_discover_many(inputs, known_boards=()):
+            calls.append((inputs, sorted(known_boards)))
+            return [{
+                "name": "Acme", "status": "found", "ats": "greenhouse",
+                "slug": "acme", "sourceBoardId": "greenhouse:acme",
+                "boardName": "Acme", "boardUrl": "https://boards.greenhouse.io/acme",
+                "boardJobCount": 4, "sampleBoardTitles": ["Engineer"],
+                "discoveredVia": "slug-probe", "confidence": "verified",
+                "reviewRequired": True,
+                "evidence": {"probeAttempts": 2},
+                "error": None, "warnings": [],
+            }]
 
-        self.assertEqual([c["status"] for c in candidates], ["found", "no-board", "error"])
-        self.assertTrue(candidates[0]["reviewRequired"])
-        self.assertFalse(candidates[1]["reviewRequired"])
-        self.assertEqual(candidates[2]["error"]["type"], "RuntimeError")
-
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "discovery.json"
-            payload = discover.build_discovery_artifact(candidates, Path("collection.json"))
-            artifact.write_json_atomically(path, payload)
-            saved = json.loads(path.read_text(encoding="utf-8"))
-
-        self.assertEqual(saved["schemaVersion"], artifact.SCHEMA_VERSION)
-        self.assertEqual(saved["candidateCount"], 3)
-        self.assertEqual(saved["candidates"][0]["ats"], "lever")
-
-    def test_discovery_keeps_partial_board_and_operational_errors(self):
-        partial = sources.PartialSourceError(
-            "later page failed",
-            [sample_job("s1", source="smartrecruiters", board_id="smartrecruiters:acme", board_name="Acme")],
-            ["page 2: timeout"],
-            source="smartrecruiters",
-            slug="acme",
+        candidates = discover.build_candidates(
+            selected,
+            known_boards=["greenhouse:globex"],
+            checked_at="2026-12-14T00:00:00+00:00",
+            discover_many=fake_discover_many,
         )
 
-        def resolve(name):
-            if name == "Acme":
-                raise partial
-            raise sources.CompanyResolutionError("Broken", ["greenhouse:broken: timeout"])
+        self.assertEqual(calls[0][1], ["greenhouse:globex"])
+        self.assertEqual(candidates[0]["priority"], "wave-1a")
+        self.assertEqual(candidates[0]["aggregatorJobCount"], 12)
+        self.assertEqual(candidates[0]["sourceBoardId"], "greenhouse:acme")
+        self.assertEqual(discover.COMPANIES_FILE.read_bytes(), before)
 
-        with mock.patch.object(
-            discover.sources,
-            "resolve_company",
-            side_effect=resolve,
-        ):
-            candidates = discover.resolve_candidates(["Acme", "Broken"])
+    def test_discovery_artifact_validation(self):
+        found = {
+            "name": "Acme", "status": "found", "ats": "ashby", "slug": "acme",
+            "sourceBoardId": "ashby:acme", "confidence": "verified",
+            "discoveredVia": "careers-page", "boardJobCount": 3,
+            "reviewRequired": True, "priority": "wave-1a",
+            "aggregatorJobCount": 8,
+            "evidence": {"probeAttempts": 1}, "error": None, "warnings": [],
+        }
+        missing = {
+            "name": "Beta", "status": "no-board", "ats": None, "slug": None,
+            "sourceBoardId": None, "confidence": "unverified",
+            "discoveredVia": None, "boardJobCount": 0,
+            "reviewRequired": True, "priority": "wave-1b",
+            "aggregatorJobCount": 5,
+            "evidence": {"probeAttempts": 0}, "error": None, "warnings": [],
+        }
 
-        self.assertEqual([c["status"] for c in candidates], ["found", "error"])
-        self.assertEqual(candidates[0]["ats"], "smartrecruiters")
-        self.assertEqual(candidates[0]["jobCount"], 1)
-        self.assertTrue(candidates[0]["reviewRequired"])
-        self.assertTrue(candidates[0]["warnings"])
-        self.assertEqual(candidates[1]["error"]["type"], "CompanyResolutionError")
+        payload = discover.build_discovery_artifact(
+            [found, missing], Path("collection.json"), None,
+            criteria={"minAggregatorJobs": 5},
+            stats={"aggregatorOnlyCompanies": 2},
+        )
+        self.assertEqual(artifact.validate_discovery_artifact(payload), [])
 
+        broken = json.loads(json.dumps(payload))
+        broken["candidates"][0]["reviewRequired"] = False
+        self.assertTrue(artifact.validate_discovery_artifact(broken))
+
+        duplicate = json.loads(json.dumps(payload))
+        duplicate["candidates"].append(dict(found, name="Acme Two"))
+        self.assertTrue(artifact.validate_discovery_artifact(duplicate))
+
+    def test_shadow_candidates_reject_non_found_and_unsupported_boards(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "candidates.json"
+
+            path.write_text(json.dumps({
+                "candidates": [
+                    {"name": "Acme", "status": "found", "ats": "greenhouse", "slug": "acme", "confidence": "verified"},
+                    {"name": "Beta", "status": "no-board", "ats": None, "slug": None},
+                ],
+            }), encoding="utf-8")
+            rows = run.load_shadow_candidates(path)
+            self.assertEqual(rows, [{"name": "Acme", "ats": "greenhouse", "slug": "acme"}])
+
+            path.write_text(json.dumps({
+                "candidates": [
+                    {"name": "Acme", "status": "found", "ats": "workday", "slug": "acme"},
+                ],
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run.load_shadow_candidates(path)
+
+            path.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                run.load_shadow_candidates(path)
+
+    def test_shadow_output_cannot_target_production_paths(self):
+        with self.assertRaises(ValueError):
+            run.shadow_output_path(artifact.DEFAULT_COLLECTION_PATH)
+        with self.assertRaises(ValueError):
+            run.shadow_output_path(Path("public/shadow.json"))
+        with self.assertRaises(ValueError):
+            run.shadow_output_path(Path("state/shadow.json"))
+
+        resolved = run.shadow_output_path(artifact.DEFAULT_SHADOW_PATH)
+        self.assertEqual(resolved.name, "shadow-artifact.json")
+
+    def test_shadow_mode_refuses_registry_flags(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "candidates.json"
+            path.write_text(json.dumps({"candidates": []}), encoding="utf-8")
+            with mock.patch.object(run, "load_companies", side_effect=AssertionError("registry read")):
+                code = run.main([
+                    "--candidates", str(path), "--only", "companies",
+                ])
+            self.assertEqual(code, 2)
 
 if __name__ == "__main__":
     unittest.main()

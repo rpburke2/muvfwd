@@ -1,11 +1,82 @@
 [
-  "Figma",
-  "Stripe",
-  "Airbnb",
-  "Duolingo",
-  "Discord",
-  "Webflow",
-  "Asana",
-  "Spotify",
-  "Linear"
+  {
+    "name": "Figma",
+    "ats": "greenhouse",
+    "slug": "figma"
+  },
+  {
+    "name": "Stripe",
+    "ats": "greenhouse",
+    "slug": "stripe"
+  },
+  {
+    "name": "Airbnb",
+    "ats": "greenhouse",
+    "slug": "airbnb"
+  },
+  {
+    "name": "Duolingo",
+    "ats": "greenhouse",
+    "slug": "duolingo"
+  },
+  {
+    "name": "Discord",
+    "ats": "greenhouse",
+    "slug": "discord"
+  },
+  {
+    "name": "Webflow",
+    "ats": "ashby",
+    "slug": "webflow"
+  },
+  {
+    "name": "Asana",
+    "ats": "greenhouse",
+    "slug": "asana"
+  },
+  {
+    "name": "Linear",
+    "ats": "ashby",
+    "slug": "linear"
+  },
+  {
+    "name": "CircleCI",
+    "ats": "greenhouse",
+    "slug": "circleci"
+  },
+  {
+    "name": "Oddball",
+    "ats": "greenhouse",
+    "slug": "oddball"
+  },
+  {
+    "name": "Bitwarden",
+    "ats": "greenhouse",
+    "slug": "bitwarden"
+  },
+  {
+    "name": "Docker",
+    "ats": "ashby",
+    "slug": "docker"
+  },
+  {
+    "name": "6sense",
+    "ats": "greenhouse",
+    "slug": "6sense"
+  },
+  {
+    "name": "Mercury",
+    "ats": "greenhouse",
+    "slug": "mercury"
+  },
+  {
+    "name": "Upstart",
+    "ats": "greenhouse",
+    "slug": "upstart"
+  },
+  {
+    "name": "Smartsheet",
+    "ats": "greenhouse",
+    "slug": "smartsheet"
+  }
 ]

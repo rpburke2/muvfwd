@@ -229,4 +229,37 @@ describe("source registry", () => {
       ),
     );
   });
+
+  it("rejects invalid source metadata values", () => {
+    const errors = validateSourceRegistry([
+      makeConfig({
+        origin: "other" as SourceConfig["origin"],
+        coverage: "unknown" as SourceConfig["coverage"],
+        boardKind: "other" as SourceConfig["boardKind"],
+        artifactStatus: "ok" as SourceConfig["artifactStatus"],
+      }),
+      makeConfig({
+        id: "ashby:test",
+        source: "ashby",
+        boardToken: "test",
+        outputFile: "ashby-test.json",
+        origin: "native",
+        artifactStatus: "success",
+      }),
+    ]);
+
+    assert.ok(errors.some((error) => error.includes("origin \"other\" is invalid")));
+    assert.ok(errors.some((error) => error.includes("coverage \"unknown\" is invalid")));
+    assert.ok(errors.some((error) => error.includes("boardKind \"other\" is invalid")));
+    assert.ok(errors.some((error) => error.includes("artifactStatus \"ok\" is invalid")));
+    assert.ok(
+      errors.some((error) => error.includes("artifact fields are only valid")),
+    );
+  });
+
+  it("classifies every native connector board as a direct board", () => {
+    for (const config of SOURCES) {
+      assert.equal(config.boardKind, "direct");
+    }
+  });
 });

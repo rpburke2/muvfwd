@@ -16,6 +16,8 @@ import {
   type SourceConfig,
 } from "./sourceConfig.js";
 
+import { getSourceEligibilityError } from "./sourceCompliance.js";
+
 export const ARTIFACT_SCHEMA_VERSION = 1;
 export const DEFAULT_ARTIFACT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
@@ -886,6 +888,19 @@ export function buildArtifactSourceConfigs(
       continue;
     }
 
+    // The collector and the registry both enforce compliance, but the artifact
+    // is an external trust boundary. A stale or hand-edited artifact must not
+    // reintroduce a prohibited or unreviewed provider.
+    const complianceError = getSourceEligibilityError(result.source);
+
+    if (complianceError) {
+      warnings.push(
+        `${result.sourceBoardName} (${result.sourceBoardId}) was excluded ` +
+        `from collection: ${complianceError}`,
+      );
+      continue;
+    }
+
     if (nativeBoardIds.has(result.sourceBoardId)) {
       warnings.push(
         `${result.sourceBoardName} (${result.sourceBoardId}) is already ` +
@@ -939,6 +954,8 @@ export function buildArtifactSourceConfigs(
       fetchJobs: async () => boardJobs,
       origin: "python-artifact",
       coverage: complete ? "complete" : "sampled",
+      boardKind:
+        result.sourceType === "company-board" ? "direct" : "feed",
       artifactStatus: result.status,
       artifactErrors: result.errors,
       artifactWarnings: result.warnings,
