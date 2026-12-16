@@ -843,13 +843,14 @@ function App() {
             <h1>
               Your next move
               <br />
-              starts <span>somewhere.</span>
+              in tech starts <span>here.</span>
             </h1>
 
             <p className="hero-description">
-              The opportunities are out there. We bring them together,
-              check the details, and help you find the ones worth your
-              time.
+              Discover technology and tech-adjacent roles from companies
+              across industries. We bring opportunities together and check
+              the details, so you can spend less time searching and more
+              time finding roles worth a closer look.
             </p>
 
             <a className="primary-cta" href="#discover">
@@ -896,7 +897,7 @@ function App() {
             <div>
               <div className="eyebrow section-eyebrow">
                 <span className="eyebrow-dot" />
-                THE OPPORTUNITY BOARD
+                THE TECH OPPORTUNITY BOARD
               </div>
 
               <h2>
@@ -904,8 +905,8 @@ function App() {
               </h2>
 
               <p>
-                A clearer view of what's out there. Start with a search
-                or see what's worth a closer look.
+                Search by job title, company, or location. Or browse the
+                latest opportunities and see what catches your eye.
               </p>
             </div>
 
