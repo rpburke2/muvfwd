@@ -1226,6 +1226,117 @@
   background: #5540b8;
 }
 
+/* Coming-soon account and saved-job dialogs */
+
+.account-coming-soon-modal {
+  width: min(100%, 480px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.coming-soon-auth {
+  margin-top: 24px;
+  padding: 18px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.coming-soon-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.coming-soon-tab {
+  flex: 1;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.coming-soon-tab-active {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.coming-soon-field {
+  margin-top: 12px;
+}
+
+.coming-soon-field-label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+}
+
+.coming-soon-input {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.coming-soon-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.coming-soon-action {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.7px;
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.coming-soon-action-primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: var(--violet);
+}
+
+.coming-soon-action-secondary {
+  color: var(--muted);
+  background: transparent;
+}
+
+.coming-soon-auth button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.coming-soon-note {
+  margin: 16px 0 0 !important;
+  font-size: 10px !important;
+  line-height: 1.6 !important;
+}
+
+.coming-soon-close {
+  margin-top: 22px;
+}
+
 /* Closing section and footer */
 
 .closing-section {
@@ -1493,6 +1604,14 @@
 
   .save-modal h2 {
     font-size: 26px;
+  }
+
+  .coming-soon-actions {
+    flex-direction: column;
+  }
+
+  .coming-soon-action {
+    width: 100%;
   }
 
   .closing-section {
